@@ -667,6 +667,119 @@ def _cloud_dispatcher(monkeypatch, cloud):
     return agent_conversation.AgentConversationDispatcher()
 
 
+# --- Governed targets: conversations go through the automation service
+
+
+class _FakeGoverned:
+    """The service's run-conversation routes, as the dispatcher uses them."""
+
+    def __init__(self, conversation=None):
+        self.conversation = conversation
+        self.started = []
+        self.sent = []
+        self.ran = []
+
+    def get(self, conversation_id):
+        return self.conversation
+
+    def start(self, conversation_id, prompt):
+        self.started.append({"id": str(conversation_id), "prompt": prompt})
+        self.conversation = {"execution_status": "running"}
+
+    def run(self, conversation_id):
+        self.ran.append(str(conversation_id))
+
+    def send(self, conversation_id, prompt):
+        self.sent.append(prompt)
+
+
+def _governed_dispatcher(monkeypatch, governed):
+    monkeypatch.setenv("AGENT_SERVER_URL", "http://agent")
+    monkeypatch.setenv("SESSION_API_KEY", "session")
+    monkeypatch.setenv("AUTOMATION_API_URL", "https://g1.example/api/automation")
+    monkeypatch.setenv("AUTOMATION_KV_TOKEN", "kv-token")
+    monkeypatch.setenv(
+        "AUTOMATION_EVENT_PAYLOAD", json.dumps({"automation_id": "automation-1"})
+    )
+    monkeypatch.setattr(
+        agent_conversation, "GovernedConversations", lambda: governed
+    )
+    return agent_conversation.AgentConversationDispatcher()
+
+
+def test_governed_run_starts_the_conversation_on_the_target(monkeypatch):
+    # Arrange
+    state = {}
+    _fake_kv(monkeypatch, state)
+    governed = _FakeGoverned()
+    remote_workspace = MagicMock()
+    monkeypatch.setattr(agent_conversation, "RemoteWorkspace", remote_workspace)
+
+    # Act
+    with _governed_dispatcher(monkeypatch, governed) as dispatcher:
+        result = dispatcher.deliver("repo:pr:7", "revision-1", "review it")
+
+    # Assert
+    assert result["disposition"] == "created"
+    [started] = governed.started
+    assert started["id"] == result["conversation_id"]
+    assert started["prompt"] == "review it"
+    # The run's sandbox is released with the run: no worker-side workspace,
+    # profile lookup, or local conversation is used.
+    remote_workspace.assert_not_called()
+    assert state[_state_key("repo:pr:7")]["conversation_id"] == started["id"]
+
+
+def test_governed_same_delivery_resumes_an_inactive_conversation(monkeypatch):
+    # Arrange
+    conversation_id = "22222222-2222-4222-8222-222222222222"
+    state = {
+        _state_key("repo:pr:7"): {
+            "conversation_id": conversation_id,
+            "delivery": "revision-1",
+            "head": "sha-1",
+        }
+    }
+    _fake_kv(monkeypatch, state)
+    governed = _FakeGoverned({"execution_status": "idle"})
+
+    # Act
+    with _governed_dispatcher(monkeypatch, governed) as dispatcher:
+        result = dispatcher.deliver(
+            "repo:pr:7", "revision-1", "review it", head="sha-1"
+        )
+
+    # Assert
+    assert result["disposition"] == "resumed"
+    assert governed.ran == [conversation_id]
+    assert governed.sent == []
+
+
+def test_governed_new_revision_sends_a_turn(monkeypatch):
+    # Arrange
+    conversation_id = "22222222-2222-4222-8222-222222222222"
+    state = {
+        _state_key("repo:pr:7"): {
+            "conversation_id": conversation_id,
+            "delivery": "revision-1",
+            "head": "sha-1",
+        }
+    }
+    _fake_kv(monkeypatch, state)
+    governed = _FakeGoverned({"execution_status": "idle"})
+
+    # Act
+    with _governed_dispatcher(monkeypatch, governed) as dispatcher:
+        result = dispatcher.deliver(
+            "repo:pr:7", "revision-2", "review again", head="sha-2"
+        )
+
+    # Assert
+    assert result["disposition"] == "resumed"
+    assert governed.sent == ["review again"]
+    assert governed.started == []
+
+
 def test_cloud_run_starts_a_new_subject_with_the_selected_profile(monkeypatch):
     # Arrange
     state = {}

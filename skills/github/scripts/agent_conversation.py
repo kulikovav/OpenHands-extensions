@@ -172,6 +172,61 @@ class CloudConversations:
         )
 
 
+class GovernedConversations:
+    """Conversations this run starts on its governed target, via the service.
+
+    The sandbox that runs the worker is released with the run, so a
+    conversation must live on the target to outlive it. The sandbox cannot
+    reach the target's control plane; the automation service does, with the
+    run's target, profile, and secrets. Its ``/v1/conversations`` routes are
+    the only conversation service this worker can use there.
+    """
+
+    def __init__(self) -> None:
+        self.api = os.environ["AUTOMATION_API_URL"].rstrip("/")
+        self.headers = {
+            "Authorization": f"Bearer {os.environ['AUTOMATION_KV_TOKEN']}",
+            "Content-Type": "application/json",
+        }
+
+    def _request(self, method: str, path: str, body=None):
+        request = Request(
+            f"{self.api}{path}",
+            data=json.dumps(body).encode() if body is not None else None,
+            headers=self.headers,
+            method=method,
+        )
+        try:
+            with urlopen(request, timeout=90) as response:
+                raw = response.read()
+        except HTTPError as exc:
+            if exc.code == 404:
+                return None
+            raise
+        return json.loads(raw) if raw.strip() else {}
+
+    def get(self, conversation_id) -> dict | None:
+        """The conversation's state, or None when the target has no record."""
+        return self._request("GET", f"/v1/conversations/{conversation_id}")
+
+    def start(self, conversation_id, prompt: str) -> dict:
+        return self._request(
+            "POST",
+            "/v1/conversations",
+            {"conversation_id": str(conversation_id), "prompt": prompt},
+        )
+
+    def run(self, conversation_id) -> dict:
+        return self._request("POST", f"/v1/conversations/{conversation_id}/run")
+
+    def send(self, conversation_id, prompt: str) -> dict:
+        return self._request(
+            "POST",
+            f"/v1/conversations/{conversation_id}/send",
+            {"prompt": prompt},
+        )
+
+
 def _user_message(text: str) -> dict:
     return {"role": "user", "content": [{"type": "text", "text": text}]}
 
@@ -217,11 +272,17 @@ class AgentConversationDispatcher:
         payload = json.loads(os.environ["AUTOMATION_EVENT_PAYLOAD"])
         self.automation_id = str(payload["automation_id"])
         self._cloud = None if self.agent_url else CloudConversations()
+        self._governed = (
+            GovernedConversations()
+            if os.environ.get("AUTOMATION_API_URL")
+            and os.environ.get("AUTOMATION_KV_TOKEN")
+            else None
+        )
         self._workspace: RemoteWorkspace | None = None
         self._secrets = {}
 
     def __enter__(self):
-        if self._cloud:
+        if self._cloud or self._governed:
             return self
         if self.profile_id is None:
             # The Agent Server starts a conversation from a profile, and always
@@ -248,7 +309,7 @@ class AgentConversationDispatcher:
         return self
 
     def __exit__(self, *args):
-        if self._cloud:
+        if self._cloud or self._governed:
             return None
         assert self._workspace is not None
         return self._workspace.__exit__(*args)
@@ -283,7 +344,16 @@ class AgentConversationDispatcher:
         error_retries = int(record.get("error_retries") or 0) if same_delivery else 0
         can_retry = error_retries < _MAX_ERROR_RETRIES
 
-        if self._cloud:
+        if self._governed:
+            disposition, conversation_id = self._deliver_governed(
+                record,
+                conversation_id,
+                prompt,
+                same_delivery,
+                same_head,
+                can_retry,
+            )
+        elif self._cloud:
             disposition, conversation_id = self._deliver_cloud(
                 record,
                 conversation_id,
@@ -467,6 +537,37 @@ class AgentConversationDispatcher:
                 return "retried", current_id
             return "deduplicated", current_id
         self._cloud.send(conversation, _render(prompt, current_id))
+        return "resumed", current_id
+
+    def _deliver_governed(
+        self, record, conversation_id, prompt, same_delivery, same_head, can_retry
+    ) -> tuple[str, UUID]:
+        """Deliver through the automation service to the governed target.
+
+        The service starts and drives the conversation on the target, where it
+        has its own sandbox and outlives this run. The delivery keys behave as
+        in the cloud path: the service reports the conversation's state, and
+        only an idle, paused, or (within the retry bound) errored conversation
+        takes the next turn.
+        """
+        current_id = record.get("conversation_id") or conversation_id
+        conversation = self._governed.get(current_id)
+        if conversation is None:
+            self._governed.start(current_id, _render(prompt, current_id))
+            return "created", current_id
+
+        status = conversation.get("execution_status")
+        if status == "running" and (same_delivery or same_head):
+            return "in_progress", current_id
+        if same_delivery:
+            if status in ("idle", "paused"):
+                self._governed.run(current_id)
+                return "resumed", current_id
+            if status == "error" and can_retry:
+                self._governed.send(current_id, _render(prompt, current_id))
+                return "retried", current_id
+            return "deduplicated", current_id
+        self._governed.send(current_id, _render(prompt, current_id))
         return "resumed", current_id
 
     def _deliver_local(
