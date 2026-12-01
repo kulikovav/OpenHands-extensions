@@ -51,6 +51,12 @@ class Service(BaseHTTPRequestHandler):
             if path not in app["kv"]:
                 return self.send_error(404)
             return self.reply({"value": app["kv"][path]})
+        if path.startswith("/v1/conversations/"):
+            parts = path.strip("/").split("/")
+            if len(parts) == 3:
+                return self.reply({"conversation_id": parts[2],
+                                   "execution_status": app["status"]})
+            return self.reply({"response": app["response"]})
         if path == "/api/settings":
             key = "test-llm-key" if self.headers.get("X-Expose-Secrets") == "plaintext" else "**********"
             return self.reply({"agent_settings": {"llm": {"model": "test-model", "api_key": key}}})
@@ -109,6 +115,9 @@ class Service(BaseHTTPRequestHandler):
         if url.path in {"/api/conversations", "/api/v1/app-conversations"}:
             app["prompts"].append(body)
             return self.reply({"id": f"conversation-{len(app['prompts'])}"})
+        if url.path == "/v1/conversations":
+            app["prompts"].append(body)
+            return self.reply({"conversation_id": body["conversation_id"]})
         if url.path.endswith("/notes"):
             key = "mr_notes" if "/merge_requests/" in url.path else "issue_notes"
             app[key].append(body)
@@ -127,6 +136,7 @@ class GitLabFeedbackTests(unittest.TestCase):
         os.environ.pop("OPENHANDS_CLOUD_API_URL", None)
         os.environ.pop("AUTOMATION_KV_TOKEN", None)
         os.environ.pop("AUTOMATION_API_URL", None)
+        os.environ.pop("AUTOMATION_RUN_MODE", None)
         self.app = {
             "mr": {"iid": 7, "state": "opened", "labels": ["openhands-review"], "sha": "abc", "title": "Change"},
             "issue": {"iid": 8, "state": "opened", "labels": ["openhands-refine"], "title": "Story", "description": "As a user I want X"},
@@ -229,6 +239,28 @@ class GitLabFeedbackTests(unittest.TestCase):
         self.assertIn("git fetch", prompt)
         self.assertIn("git checkout", prompt)
         self.assertIn("focused tests", prompt)
+
+    def test_governed_review_starts_on_the_target_and_publishes_its_answer(self):
+        os.environ["AUTOMATION_RUN_MODE"] = "governed"
+        # A governed bundle's env carries its own sandbox server as well.
+        os.environ["AGENT_SERVER_URL"] = self.url
+        os.environ["AUTOMATION_API_URL"] = self.url
+        os.environ["AUTOMATION_KV_TOKEN"] = "test-kv-token"
+        self.poll("review")
+        [body] = self.app["prompts"]
+        self.assertNotIn("workspace", body)
+        prompt = body["prompt"]
+        self.assertIn("abc", prompt)
+        self.assertIn("git fetch", prompt)
+        self.assertIn("focused tests", prompt)
+        self.assertEqual(self.app["archive_paths"], [])
+        self.app["status"] = "idle"
+        self.app["response"] = "Reviewed the exact checkout\nREVIEWED_HEAD:abc"
+        self.poll("review")
+        [note] = self.app["mr_notes"]
+        self.assertIn("Reviewed the exact checkout", note["body"])
+        self.assertNotIn("REVIEWED_HEAD", note["body"])
+        self.assertIn("openhands-gitlab-review:7:abc", note["body"])
 
     def test_timed_out_review_keeps_running_checkout_until_it_stops(self):
         self.poll("review")

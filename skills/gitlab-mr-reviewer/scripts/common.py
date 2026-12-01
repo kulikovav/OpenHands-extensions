@@ -13,7 +13,9 @@ import uuid
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote, urlencode
 
-TERMINAL = {"idle", "finished", "error", "stuck"}
+from run_conversations import TERMINAL, RunConversations
+
+CONVERSATIONS = RunConversations()
 MARKER = "<!-- openhands-gitlab-{mode}:{key} -->"
 MAX_ATTEMPTS = 2
 
@@ -48,7 +50,8 @@ def load_config():
 
 
 def _cloud():
-    return bool(os.environ.get("OPENHANDS_CLOUD_API_URL") and not os.environ.get("AGENT_SERVER_URL"))
+    """Whether this run talks to the OpenHands API rather than a local server."""
+    return CONVERSATIONS.mode == "cloud"
 
 
 def _request(url, method="GET", body=None, headers=None):
@@ -61,31 +64,11 @@ def _request(url, method="GET", body=None, headers=None):
         return json.loads(raw) if raw.strip() else None
 
 
-def _session_key():
-    return os.environ.get("SESSION_API_KEY") or os.environ.get("OH_SESSION_API_KEYS_0", "")
-
-
-def _openhands(method, path, body=None, extra_headers=None):
-    base = (os.environ["OPENHANDS_CLOUD_API_URL"] if _cloud() else os.environ["AGENT_SERVER_URL"]).rstrip("/")
-    auth = ({"Authorization": f"Bearer {os.environ.get('OPENHANDS_API_KEY', '')}"} if _cloud()
-            else {"X-Session-API-Key": _session_key()})
-    return _request(base + path, method, body, {**auth, **(extra_headers or {})})
-
-
-def _secret(name):
-    if _cloud():
-        url = f"{os.environ['OPENHANDS_CLOUD_API_URL'].rstrip('/')}/api/v1/sandboxes/{os.environ['SANDBOX_ID']}/settings/secrets/{name}"
-    else:
-        url = f"{os.environ['AGENT_SERVER_URL'].rstrip('/')}/api/settings/secrets/{name}"
-    req = urllib.request.Request(url, headers={"X-Session-API-Key": _session_key()})
-    with urllib.request.urlopen(req, timeout=30) as response:
-        return response.read().decode().strip()
-
-
 def _gitlab_token():
-    for name in (("GITLAB_TOKEN", "gitlab_token") if _cloud() else ("GITLAB_TOKEN",)):
+    names = ("GITLAB_TOKEN", "gitlab_token") if _cloud() else ("GITLAB_TOKEN",)
+    for name in names:
         try:
-            token = _secret(name)
+            token = CONVERSATIONS.secret(name)
             if token:
                 return token
         except urllib.error.HTTPError as exc:
@@ -179,8 +162,10 @@ class State:
         self.base = os.environ.get("AUTOMATION_API_URL", "").rstrip("/")
         self.token = os.environ.get("AUTOMATION_KV_TOKEN", "")
         if not (self.base and self.token):
-            if _cloud():
-                raise RuntimeError("Automation KV store required on Cloud/Enterprise")
+            if CONVERSATIONS.mode in {"cloud", "governed"}:
+                raise RuntimeError(
+                    f"Automation KV store required on {CONVERSATIONS.mode} runs"
+                )
             self.file = Path.home() / ".openhands" / "automation-state" / f"{self.key.replace(':', '_')}.json"
         else:
             self.file = None
@@ -208,50 +193,11 @@ class State:
 
 
 def _start_conversation(title, prompt, workspace_dir=None):
-    if _cloud():
-        conversation_id = uuid.uuid4().hex
-        body = {"conversation_id": conversation_id, "title": title,
-                "initial_message": {"role": "user", "content": [{"type": "text", "text": prompt}]}}
-        if os.environ.get("AUTOMATION_AGENT_PROFILE_ID"):
-            body["agent_profile_id"] = os.environ["AUTOMATION_AGENT_PROFILE_ID"]
-        _openhands("POST", "/api/v1/app-conversations", body)
-        return conversation_id
-    settings = _openhands("GET", "/api/settings", extra_headers={"X-Expose-Secrets": "plaintext"})
-    body = {"agent": {"kind": "Agent", "llm": settings["agent_settings"]["llm"],
-                      "tools": [{"name": "terminal"}, {"name": "file_editor"}]},
-            "workspace": {"kind": "LocalWorkspace", "working_dir": str(workspace_dir or os.environ.get("WORKSPACE_BASE", "/workspace"))},
-            "initial_message": {"content": [{"text": prompt}]}}
-    return _openhands("POST", "/api/conversations", body)["id"]
+    return CONVERSATIONS.start(prompt, title=title, workspace_dir=workspace_dir)
 
 
 def _conversation_result(conversation_id):
-    if _cloud():
-        found = _openhands("GET", f"/api/v1/app-conversations?ids={conversation_id}")
-        if not found:
-            return "running", ""
-        status = found[0].get("execution_status")
-        if not status:
-            updates = _openhands("GET", f"/api/v1/conversation/{conversation_id}/events/search?kind__eq=ConversationStateUpdateEvent&sort_order=TIMESTAMP_DESC&limit=100")
-            status = next((e.get("value") for e in updates.get("items", [])
-                           if e.get("key") == "execution_status"), "running")
-        if status not in TERMINAL or status in {"error", "stuck"}:
-            return status, ""
-        events = _openhands("GET", f"/api/v1/conversation/{conversation_id}/events/search?sort_order=TIMESTAMP_DESC&limit=100")
-        for event in events.get("items", []):
-            if event.get("source") != "agent":
-                continue
-            if event.get("kind") == "ActionEvent" and event.get("tool_name") == "finish":
-                return status, (event.get("action") or {}).get("message", "")
-            if event.get("kind") == "MessageEvent":
-                parts = (event.get("llm_message") or {}).get("content") or []
-                return status, "".join(part.get("text", "") for part in parts)
-        return status, ""
-    data = _openhands("GET", f"/api/conversations/{conversation_id}")
-    status = data.get("execution_status", "running")
-    if status not in TERMINAL or status in {"error", "stuck"}:
-        return status, ""
-    response = _openhands("GET", f"/api/conversations/{conversation_id}/agent_final_response")
-    return status, response.get("response", "")
+    return CONVERSATIONS.result(conversation_id)
 
 
 def _candidate(api, project, mode, label, iid):
@@ -282,7 +228,7 @@ def _candidates(api, project, mode, label):
 
 def _review_workspace(api, project, candidate):
     sha = candidate["item"]["sha"]
-    if not _cloud():
+    if CONVERSATIONS.shared_workspace:
         return (f"The working directory contains the complete GitLab project tree at MR head {sha}. "
                 "Inspect surrounding code and run appropriate focused tests there. "
                 "Do not change tracked files or attempt to push.\n\n")
@@ -413,7 +359,7 @@ def process_project(api, project, mode, config, only=None):
             checkout = None
             try:
                 prompt = _prompt(api, project, candidate, mode)
-                if mode == "review" and not _cloud():
+                if mode == "review" and CONVERSATIONS.shared_workspace:
                     source = candidate["item"].get("source_project_id") or project
                     checkout = api.checkout(str(source), iid, candidate["item"]["sha"])
                 conversation = _start_conversation(f"GitLab {mode}: {project} #{iid}", prompt, checkout)
@@ -444,7 +390,7 @@ def process_project(api, project, mode, config, only=None):
                     })
             else:
                 _remove_checkout(record.get("workspace_dir"))
-            if mode == "review" and _cloud() and status in {"idle", "finished"}:
+            if mode == "review" and not CONVERSATIONS.shared_workspace and status in {"idle", "finished"}:
                 content, separator, head_marker = message.strip().rpartition("\n")
                 expected = f"REVIEWED_HEAD:{candidate['item']['sha']}"
                 message = content if separator and head_marker == expected and content.strip() else "REVIEW_CHECKOUT_FAILED"

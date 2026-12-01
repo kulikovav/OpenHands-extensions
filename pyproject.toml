@@ -29,7 +29,7 @@ test = [
 ]
 
 [tool.pytest.ini_options]
-pythonpath = ["python", "skills/github/scripts"]
+pythonpath = ["python", "skills/github/scripts", "skills/openhands-automation/scripts"]
 testpaths = ["tests"]
 
 [tool.uv]

@@ -704,7 +704,7 @@ The automation service injects these environment variables into every run, excep
 
 | Variable | Alt name | Description |
 |----------|----------|-------------|
-| `AGENT_SERVER_URL` | — | Agent server URL. Local Agent Canvas only; not set on OpenHands Cloud or Enterprise. Used as `cloud_api_url` for `OpenHandsCloudWorkspace`, and as the base URL for secret lookups |
+| `AGENT_SERVER_URL` | — | Agent server URL. Set on a local Agent Canvas and for a governed bundle, whose own sandbox server this names; not set on OpenHands Cloud or Enterprise. Used as `cloud_api_url` for `OpenHandsCloudWorkspace`, and as the base URL for secret lookups. A governed run's conversations must not use it; see `AUTOMATION_RUN_MODE` |
 | `OPENHANDS_CLOUD_API_URL` | — | OpenHands API base URL. OpenHands Cloud and Enterprise only. Base URL for secret lookups |
 | `SANDBOX_ID` | — | ID of the sandbox the run executes in. OpenHands Cloud and Enterprise only. Part of the secret lookup URL |
 | `OH_SESSION_API_KEYS_0` | `SESSION_API_KEY` | Session API key. Used as `cloud_api_key` for `OpenHandsCloudWorkspace`, and as `X-Session-API-Key` for REST API calls |
@@ -714,6 +714,9 @@ The automation service injects these environment variables into every run, excep
 | `AUTOMATION_EVENT_PAYLOAD` | — | JSON with trigger context: `automation_id`, `automation_name`, `trigger` type, and (for webhook runs) the raw event payload |
 | `AUTOMATION_API_URL` | — | Base URL of the automation service (e.g., `https://app.all-hands.dev/api/automation`). Used to reach the KV store API |
 | `AUTOMATION_KV_TOKEN` | — | Bearer token for the KV store API. Present whenever the service has `AUTOMATION_KV_SECRET` configured. Check for this variable to detect KV availability |
+| `AUTOMATION_RUN_MODE` | — | Where the run executes: `local`, `cloud`, or `governed`. `governed` is a script bundle running in a governed conversation's sandbox, which is released with the run: a conversation the script starts must live on the automation service, not on the sandbox's own server. Read this instead of guessing from `AGENT_SERVER_URL`, which a governed run also sets |
+
+A script that starts an agent conversation should use `skills/openhands-automation/scripts/run_conversations.py` instead of reading this table itself. `RunConversations.start(prompt, title=...)` starts a conversation in whichever host the run has, `state(id)` and `result(id)` follow it, and `secret(name)` reads one named secret. Add the file to the automation's tarball beside the script.
 
 > **Note:** The session API key has two names: `SESSION_API_KEY` (cloud) and `OH_SESSION_API_KEYS_0` (local/dev). Always read both — see the code examples above.
 
