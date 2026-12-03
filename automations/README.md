@@ -179,6 +179,12 @@ fixed API calls - and the agent is needed only for the part that genuinely needs
 dedupe, per-repo state and the review checkout, and starts a conversation only
 once a pull request actually needs reviewing.
 
+A governed entrypoint job has no inner Agent Server. The GitLab MR reviewer
+can use job mode because it reads its granted `GITLAB_TOKEN` from the environment
+and uses `AUTOMATION_API_URL` and `AUTOMATION_KV_TOKEN` for state and conversation
+dispatch. It does not depend on `AGENT_SERVER_URL` or `SESSION_API_KEY` in job
+mode. An operator selects the stored automation for the pilot.
+
 ```jsonc
 "bundle": {
   "version": "1.0.0",                 // provenance; bump when the files or config shape change

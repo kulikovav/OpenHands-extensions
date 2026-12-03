@@ -262,6 +262,21 @@ class GitLabFeedbackTests(unittest.TestCase):
         self.assertNotIn("REVIEWED_HEAD", note["body"])
         self.assertIn("openhands-gitlab-review:7:abc", note["body"])
 
+    def test_governed_entrypoint_without_agent_server_uses_a_granted_token(self):
+        os.environ.pop("AGENT_SERVER_URL")
+        os.environ.pop("SESSION_API_KEY", None)
+        os.environ["AUTOMATION_RUN_MODE"] = "governed"
+        os.environ["AUTOMATION_API_URL"] = self.url
+        os.environ["AUTOMATION_KV_TOKEN"] = "fixture-kv-token"
+        os.environ["GITLAB_TOKEN"] = "fixture-gitlab-token"
+
+        self.assertEqual(workflow._gitlab_token(), "fixture-gitlab-token")
+        self.poll("review")
+        [conversation] = self.app["prompts"]
+        self.assertIn("abc", conversation["prompt"])
+        self.assertNotIn("workspace", conversation)
+        self.assertNotIn("fixture-gitlab-token", json.dumps(conversation))
+
     def test_timed_out_review_keeps_running_checkout_until_it_stops(self):
         self.poll("review")
         first = Path(self.app["prompts"][0]["workspace"]["working_dir"])
