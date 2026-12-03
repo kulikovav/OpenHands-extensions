@@ -232,6 +232,7 @@ DIGEST_FILENAME = "digest.md"
 # Cloud or Enterprise is handed the OpenHands API instead.
 _CLOUD_API_URL = os.environ.get("OPENHANDS_CLOUD_API_URL", "").rstrip("/")
 IS_CLOUD = bool(_CLOUD_API_URL) and not os.environ.get("AGENT_SERVER_URL")
+IS_GOVERNED = os.environ.get("AUTOMATION_RUN_MODE") == "governed" and not os.environ.get("AGENT_SERVER_URL")
 
 
 def _get_env_key() -> str:
@@ -852,6 +853,10 @@ def create_conversation(
     workspace_dir: Path | None,
     title: str = "",
 ) -> str:
+    if IS_GOVERNED:
+        from run_conversations import RunConversations
+
+        return RunConversations().start(initial_message, title=title)
     if IS_CLOUD:
         return _create_cloud_conversation(initial_message, title)
     payload: dict = {
@@ -869,6 +874,10 @@ def create_conversation(
 
 
 def conversation_status(agent_url: str, api_key: str, conv_id: str) -> str:
+    if IS_GOVERNED:
+        from run_conversations import RunConversations
+
+        return RunConversations().state(conv_id) or "starting"
     if IS_CLOUD:
         return _cloud_conversation_status(conv_id)
     result = _oh_request(agent_url, api_key, "GET", f"/api/conversations/{conv_id}")
@@ -876,6 +885,10 @@ def conversation_status(agent_url: str, api_key: str, conv_id: str) -> str:
 
 
 def conversation_final_response(agent_url: str, api_key: str, conv_id: str) -> str:
+    if IS_GOVERNED:
+        from run_conversations import RunConversations
+
+        return RunConversations().final_response(conv_id)
     if IS_CLOUD:
         return _cloud_conversation_final_response(conv_id)
     result = _oh_request(agent_url, api_key, "GET", f"/api/conversations/{conv_id}/agent_final_response")
@@ -1153,7 +1166,7 @@ def _start_task(
     try:
         # A cloud conversation runs in a sandbox of its own, so there is no
         # directory here for it to work in; its digest is its final message.
-        if not IS_CLOUD:
+        if not (IS_CLOUD or IS_GOVERNED):
             workspace_dir = _prepare_workspace(period)
         prompt = _build_digest_prompt(period, TOPICS, items, feed_errors)
         conv_id = create_conversation(
@@ -1268,17 +1281,18 @@ def main() -> str | None:
     if not FEEDS:
         raise SystemExit("No feeds are configured; nothing to digest")
 
-    if IS_CLOUD and not _kv_available():
+    if (IS_CLOUD or IS_GOVERNED) and not _kv_available():
         # A cloud run starts in a fresh sandbox, so a state file would not
         # survive it and every run would write today's digest again.
         raise RuntimeError(
-            "The automation KV store is required on OpenHands Cloud and Enterprise, "
-            "but AUTOMATION_KV_TOKEN is not set for this run."
+            "The automation KV store is required for runs in separate sandboxes."
         )
 
     if IS_CLOUD:
         # Conversations are opened in the Canvas of the deployment itself.
         openhands_url = f"{_CLOUD_API_URL}/canvas"
+    elif IS_GOVERNED:
+        openhands_url = os.environ["AUTOMATION_API_URL"].rstrip("/").removesuffix("/api/automation")
     else:
         try:
             openhands_url = get_secret("OPENHANDS_URL").rstrip("/") or DEFAULT_OPENHANDS_URL

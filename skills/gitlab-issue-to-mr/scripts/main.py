@@ -266,6 +266,7 @@ DRAFT_TITLE_PREFIX = "Draft: "
 # Cloud or Enterprise is handed the OpenHands API instead.
 _CLOUD_API_URL = os.environ.get("OPENHANDS_CLOUD_API_URL", "").rstrip("/")
 IS_CLOUD = bool(_CLOUD_API_URL) and not os.environ.get("AGENT_SERVER_URL")
+IS_GOVERNED = os.environ.get("AUTOMATION_RUN_MODE") == "governed" and not os.environ.get("AGENT_SERVER_URL")
 # How a GitLab request carries the token. The token of a connected GitLab
 # integration is an OAuth token, which GitLab only accepts as a bearer token; a
 # personal access token is accepted either way.
@@ -277,6 +278,8 @@ def _get_env_key() -> str:
 
 
 def get_secret(name: str) -> str:
+    if IS_GOVERNED:
+        return os.environ.get(name, "")
     key = _get_env_key()
     if IS_CLOUD:
         # The OpenHands API serves the secrets of this run's sandbox.
@@ -1345,6 +1348,10 @@ def create_conversation(
     workspace_dir: Path | None,
     title: str = "",
 ) -> str:
+    if IS_GOVERNED:
+        from run_conversations import RunConversations
+
+        return RunConversations().start(initial_message, title=title)
     if IS_CLOUD:
         return _create_cloud_conversation(initial_message, title)
     payload: dict = {
@@ -1363,6 +1370,10 @@ def create_conversation(
 
 
 def conversation_status(agent_url: str, api_key: str, conv_id: str) -> str:
+    if IS_GOVERNED:
+        from run_conversations import RunConversations
+
+        return RunConversations().state(conv_id) or "starting"
     if IS_CLOUD:
         return _cloud_conversation_status(conv_id)
     result = _oh_request(agent_url, api_key, "GET", f"/api/conversations/{conv_id}")
@@ -1370,6 +1381,10 @@ def conversation_status(agent_url: str, api_key: str, conv_id: str) -> str:
 
 
 def conversation_final_response(agent_url: str, api_key: str, conv_id: str) -> str:
+    if IS_GOVERNED:
+        from run_conversations import RunConversations
+
+        return RunConversations().final_response(conv_id)
     if IS_CLOUD:
         return _cloud_conversation_final_response(conv_id)
     result = _oh_request(agent_url, api_key, "GET", f"/api/conversations/{conv_id}/agent_final_response")
@@ -1478,7 +1493,7 @@ def _build_implementation_prompt(
             "failed. The automation checks GitLab for the merge request and reports "
             "on the issue when it is not there.\n"
         )
-    elif IS_CLOUD:
+    elif IS_CLOUD or IS_GOVERNED:
         # The conversation runs in a sandbox of its own, so there is no clone to
         # hand it and none for this script to finish the job from afterwards.
         workplace = "a clone you make of the project"
@@ -1618,7 +1633,7 @@ def _start_task(
     base_sha = ""
     try:
         branch = _branch_name(gitlab_token, project, iid)
-        if not IS_CLOUD:
+        if not (IS_CLOUD or IS_GOVERNED):
             author_name, author_email = _commit_author(agent_url, api_key)
             workspace_dir, base_sha = _prepare_repository(
                 gitlab_token, project, clone_url, iid, label_event_id,
@@ -1745,7 +1760,7 @@ def _finalize_task(
         return
 
     checkout = Path(rec["workspace_dir"]) if rec.get("workspace_dir") else None
-    if not IS_CLOUD and (checkout is None or not checkout.is_dir()):
+    if not (IS_CLOUD or IS_GOVERNED) and (checkout is None or not checkout.is_dir()):
         rec["status"] = "failed"
         print(f"  Issue #{iid}: the clone is gone, so there is nothing to push")
         _release_checkout(rec, agent_url, api_key)
@@ -1780,7 +1795,7 @@ def _finalize_task(
         _release_checkout(rec, agent_url, api_key)
         return
 
-    if IS_CLOUD:
+    if IS_CLOUD or IS_GOVERNED:
         # The agent worked in a sandbox of its own, so there is no clone here to
         # commit and push from: what it did not finish is reported instead.
         rec["status"] = "no-merge-request"
@@ -2019,20 +2034,20 @@ def main() -> str | None:
     agent_url = os.environ.get("AGENT_SERVER_URL", "").rstrip("/")
     api_key = _get_env_key()
 
-    if IS_CLOUD and not _kv_available():
-        # A cloud run starts in a fresh sandbox, so a state file would not
-        # survive it and every poll would start the same issues again.
+    if (IS_CLOUD or IS_GOVERNED) and not _kv_available():
+        # A fresh sandbox cannot preserve the state file between runs.
         raise RuntimeError(
-            "The automation KV store is required on OpenHands Cloud and Enterprise, "
-            "but AUTOMATION_KV_TOKEN is not set for this run."
+            "The automation KV store is required for runs in separate sandboxes."
         )
-    if not IS_CLOUD:
+    if not (IS_CLOUD or IS_GOVERNED):
         _require_git()
     gitlab_token = _choose_gitlab_access()
 
     if IS_CLOUD:
         # Conversations are opened in the Canvas of the deployment itself.
         openhands_url = f"{_CLOUD_API_URL}/canvas"
+    elif IS_GOVERNED:
+        openhands_url = os.environ["AUTOMATION_API_URL"].rstrip("/").removesuffix("/api/automation")
     else:
         try:
             openhands_url = get_secret("OPENHANDS_URL").rstrip("/") or DEFAULT_OPENHANDS_URL

@@ -204,6 +204,7 @@ AGENTS_FILE = "AGENTS.md"
 # Cloud or Enterprise is handed the OpenHands API instead.
 _CLOUD_API_URL = os.environ.get("OPENHANDS_CLOUD_API_URL", "").rstrip("/")
 IS_CLOUD = bool(_CLOUD_API_URL) and not os.environ.get("AGENT_SERVER_URL")
+IS_GOVERNED = os.environ.get("AUTOMATION_RUN_MODE") == "governed" and not os.environ.get("AGENT_SERVER_URL")
 # The environment variable the agent reads the GitHub token from. On a cloud run
 # with no secret of this name, it is the user's connected GitHub integration.
 _TOKEN_ENV = "GITHUB_PERSONAL_ACCESS_TOKEN"
@@ -214,6 +215,8 @@ def _get_env_key() -> str:
 
 
 def get_secret(name: str) -> str:
+    if IS_GOVERNED:
+        return os.environ.get(name, "")
     key = _get_env_key()
     if IS_CLOUD:
         # The OpenHands API serves the secrets of this run's sandbox.
@@ -842,6 +845,10 @@ def create_conversation(
     workspace_dir: Path | None,
     title: str = "",
 ) -> str:
+    if IS_GOVERNED:
+        from run_conversations import RunConversations
+
+        return RunConversations().start(initial_message, title=title)
     if IS_CLOUD:
         return _create_cloud_conversation(initial_message, title)
     payload: dict = {
@@ -860,6 +867,10 @@ def create_conversation(
 
 
 def conversation_status(agent_url: str, api_key: str, conv_id: str) -> str:
+    if IS_GOVERNED:
+        from run_conversations import RunConversations
+
+        return RunConversations().state(conv_id) or "starting"
     if IS_CLOUD:
         return _cloud_conversation_status(conv_id)
     result = _oh_request(agent_url, api_key, "GET", f"/api/conversations/{conv_id}")
@@ -867,6 +878,10 @@ def conversation_status(agent_url: str, api_key: str, conv_id: str) -> str:
 
 
 def conversation_final_response(agent_url: str, api_key: str, conv_id: str) -> str:
+    if IS_GOVERNED:
+        from run_conversations import RunConversations
+
+        return RunConversations().final_response(conv_id)
     if IS_CLOUD:
         return _cloud_conversation_final_response(conv_id)
     result = _oh_request(agent_url, api_key, "GET", f"/api/conversations/{conv_id}/agent_final_response")
@@ -905,7 +920,7 @@ def _build_maintenance_prompt(
     title = _pull_request_title(agents_state)
     remote = f"https://x-access-token:${_TOKEN_ENV}@github.com/{repo}.git"
 
-    if IS_CLOUD:
+    if IS_CLOUD or IS_GOVERNED:
         # The conversation runs in a sandbox of its own, so there is no clone to
         # hand it and none for this script to finish the job from afterwards.
         # OpenHands initializes a Git repository in a conversation's working
@@ -1045,7 +1060,7 @@ def _start_task(
     base_sha = ""
     try:
         branch = _branch_name(github_token, repo, period)
-        if not IS_CLOUD:
+        if not (IS_CLOUD or IS_GOVERNED):
             author_name, author_email = _commit_author(agent_url, api_key)
             workspace_dir, base_sha = _prepare_repository(
                 github_token, repo, period, base_branch, branch,
@@ -1134,7 +1149,7 @@ def _finalize_task(
         return
 
     checkout = Path(rec["workspace_dir"]) if rec.get("workspace_dir") else None
-    if not IS_CLOUD and (checkout is None or not checkout.is_dir()):
+    if not (IS_CLOUD or IS_GOVERNED) and (checkout is None or not checkout.is_dir()):
         rec["status"] = "failed"
         print(f"  The clone for {period} is gone, so there is nothing to push")
         _release_checkout(rec, agent_url, api_key)
@@ -1157,7 +1172,7 @@ def _finalize_task(
         _release_checkout(rec, agent_url, api_key)
         return
 
-    if IS_CLOUD:
+    if IS_CLOUD or IS_GOVERNED:
         # The agent worked in a sandbox of its own, so there is no clone here to
         # commit and push from. No pull request is the expected result of a week
         # in which the file was already accurate; the summary says which it was.
@@ -1284,14 +1299,13 @@ def main() -> str | None:
     agent_url = os.environ.get("AGENT_SERVER_URL", "").rstrip("/")
     api_key = _get_env_key()
 
-    if IS_CLOUD and not _kv_available():
+    if (IS_CLOUD or IS_GOVERNED) and not _kv_available():
         # A cloud run starts in a fresh sandbox, so a state file would not
         # survive it and every run would start the same week's work again.
         raise RuntimeError(
-            "The automation KV store is required on OpenHands Cloud and Enterprise, "
-            "but AUTOMATION_KV_TOKEN is not set for this run."
+            "The automation KV store is required for runs in separate sandboxes."
         )
-    if not IS_CLOUD:
+    if not (IS_CLOUD or IS_GOVERNED):
         _require_git()
     github_token = _resolve_github_token()
     _verify_token(github_token)
@@ -1299,6 +1313,8 @@ def main() -> str | None:
     if IS_CLOUD:
         # Conversations are opened in the Canvas of the deployment itself.
         openhands_url = f"{_CLOUD_API_URL}/canvas"
+    elif IS_GOVERNED:
+        openhands_url = os.environ["AUTOMATION_API_URL"].rstrip("/").removesuffix("/api/automation")
     else:
         try:
             openhands_url = get_secret("OPENHANDS_URL").rstrip("/") or DEFAULT_OPENHANDS_URL

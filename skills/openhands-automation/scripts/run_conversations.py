@@ -13,10 +13,8 @@ must outlive the run:
     the worker's filesystem.
 
 ``governed``
-    The bundle runs in a governed conversation's sandbox, which is released
-    with the run. The automation service starts the conversation on the run's
-    target, where it has its own sandbox, through the run-scoped routes in
-    ``/v1/conversations``.
+    The automation service starts the conversation on the run's target in
+    a separate sandbox. The conversation outlives the bundle worker.
 
 ``AUTOMATION_RUN_MODE`` names the place. The automation service sets it for
 every run; a service from before the variable keeps the signal each mode
@@ -119,6 +117,12 @@ class RunConversations:
         status = self.state(conversation_id) or "running"
         if status not in TERMINAL or status in FAILED:
             return status, ""
+        return status, self.final_response(conversation_id)
+
+    def final_response(self, conversation_id) -> str:
+        """Read the last answer from a conversation that has stopped."""
+        if self.mode == "cloud":
+            return self._cloud_result(conversation_id)[1]
         if self.mode == "governed":
             record = self._governed(
                 "GET", f"/v1/conversations/{conversation_id}/final_response"
@@ -127,7 +131,7 @@ class RunConversations:
             record = self._openhands(
                 "GET", f"/api/conversations/{conversation_id}/agent_final_response"
             )
-        return status, (record or {}).get("response", "")
+        return (record or {}).get("response", "")
 
     def secret(self, name: str) -> str | None:
         """One named secret this run can reach, or None when it is not set.

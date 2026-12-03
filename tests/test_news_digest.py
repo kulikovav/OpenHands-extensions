@@ -615,7 +615,10 @@ def test_a_bundle_entry_asks_for_the_capability_a_bundle_needs(manifest):
 def test_the_bundle_ships_the_script_this_skill_owns(manifest):
     files = manifest["setup"]["bundle"]["files"]
 
-    assert files == {"main.py": "skills/news-digest/scripts/main.py"}
+    assert files == {
+        "main.py": "skills/news-digest/scripts/main.py",
+        "run_conversations.py": "skills/openhands-automation/scripts/run_conversations.py",
+    }
     assert (ROOT / files["main.py"]).is_file()
 
 
