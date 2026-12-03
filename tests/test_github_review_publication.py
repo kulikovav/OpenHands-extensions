@@ -269,10 +269,11 @@ def test_final_response_transport(monkeypatch):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        dispatcher = object.__new__(AgentConversationDispatcher)
-        dispatcher._cloud = None
-        dispatcher.agent_url = f"http://127.0.0.1:{server.server_port}"
-        dispatcher.api_key = "test-only"
+        monkeypatch.setenv("AGENT_SERVER_URL", f"http://127.0.0.1:{server.server_port}")
+        monkeypatch.setenv("SESSION_API_KEY", "test-only")
+        monkeypatch.setenv("AUTOMATION_EVENT_PAYLOAD", '{"automation_id":"fixture"}')
+        monkeypatch.delenv("AUTOMATION_KV_TOKEN", raising=False)
+        dispatcher = AgentConversationDispatcher()
         assert dispatcher.review_snapshot("id") == ("finished", artifact())
         assert calls == ["/api/conversations/id", "/api/conversations/id/agent_final_response"]
     finally:

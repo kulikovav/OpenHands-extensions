@@ -209,12 +209,19 @@ class GovernedConversations:
         """The conversation's state, or None when the target has no record."""
         return self._request("GET", f"/v1/conversations/{conversation_id}")
 
-    def start(self, conversation_id, prompt: str) -> dict:
+    def start(self, conversation_id, prompt: str, *, title: str | None = None) -> dict:
+        body = {"conversation_id": str(conversation_id), "prompt": prompt}
+        if title is not None:
+            body["title"] = title
         return self._request(
             "POST",
             "/v1/conversations",
-            {"conversation_id": str(conversation_id), "prompt": prompt},
+            body,
         )
+
+    def final_response(self, conversation_id) -> str:
+        record = self._request("GET", f"/v1/conversations/{conversation_id}/final_response")
+        return (record or {}).get("response", "")
 
     def run(self, conversation_id) -> dict:
         return self._request("POST", f"/v1/conversations/{conversation_id}/run")
@@ -261,23 +268,21 @@ class AgentConversationDispatcher:
     """Deliver one revision at a time to a stable conversation for each subject."""
 
     def __init__(self) -> None:
-        # The automation service hands a run the Agent Server URL only on a
-        # local Agent Canvas; elsewhere conversations go through the OpenHands API.
         self.agent_url = os.environ.get("AGENT_SERVER_URL")
-        self.api_key = os.environ["SESSION_API_KEY"]
         # The automation service sets the variable only when the automation
         # names an agent profile; a run without one launches the default.
         profile_id = os.environ.get("AUTOMATION_AGENT_PROFILE_ID")
         self.profile_id = UUID(profile_id) if profile_id else None
         payload = json.loads(os.environ["AUTOMATION_EVENT_PAYLOAD"])
         self.automation_id = str(payload["automation_id"])
-        self._cloud = None if self.agent_url else CloudConversations()
         self._governed = (
             GovernedConversations()
             if os.environ.get("AUTOMATION_API_URL")
             and os.environ.get("AUTOMATION_KV_TOKEN")
             else None
         )
+        self._cloud = None if self._governed or self.agent_url else CloudConversations()
+        self.api_key = os.environ.get("SESSION_API_KEY") if self._governed else os.environ["SESSION_API_KEY"]
         self._workspace: RemoteWorkspace | None = None
         self._secrets = {}
 
@@ -435,6 +440,8 @@ class AgentConversationDispatcher:
         name comes from the launching agent profile only while that profile is
         still at its launch revision, and is `unknown` otherwise.
         """
+        if self._governed and not self.agent_url:
+            return None
         if self._cloud:
             conversation = self._cloud.get(conversation_id)
             if conversation is None:
@@ -646,6 +653,13 @@ class AgentConversationDispatcher:
         return disposition
 
     def review_snapshot(self, conversation_id):
+        if self._governed:
+            conversation = self._governed.get(conversation_id)
+            if conversation is None:
+                return "missing", ""
+            status = conversation.get("execution_status", "unknown")
+            response = self._governed.final_response(conversation_id) if status == "finished" else ""
+            return status, response
         if self._cloud:
             conversation = self._cloud.get(conversation_id)
             if conversation is None:
@@ -676,6 +690,9 @@ class AgentConversationDispatcher:
             return status, json.load(response).get("response", "")
 
     def start_review_work(self, conversation_id, subject, prompt):
+        if self._governed:
+            self._governed.start(UUID(conversation_id), prompt, title=subject)
+            return
         if self._cloud:
             self._cloud.start(UUID(conversation_id), self.profile_id, subject, prompt)
             return

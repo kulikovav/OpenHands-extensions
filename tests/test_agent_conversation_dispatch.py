@@ -730,6 +730,27 @@ def test_governed_run_starts_the_conversation_on_the_target(monkeypatch):
     assert state[_state_key("repo:pr:7")]["conversation_id"] == started["id"]
 
 
+def test_governed_job_starts_and_reads_a_review_without_an_agent_server(monkeypatch):
+    monkeypatch.delenv("AGENT_SERVER_URL", raising=False)
+    monkeypatch.delenv("SESSION_API_KEY", raising=False)
+    monkeypatch.delenv("OPENHANDS_CLOUD_API_URL", raising=False)
+    monkeypatch.setenv("AUTOMATION_API_URL", "https://g1.example/api/automation")
+    monkeypatch.setenv("AUTOMATION_KV_TOKEN", "kv-token")
+    monkeypatch.setenv("AUTOMATION_EVENT_PAYLOAD", '{"automation_id":"automation-1"}')
+    governed = _FakeGoverned({"execution_status": "finished"})
+    governed.start = MagicMock()
+    governed.final_response = MagicMock(return_value="Review complete")
+    monkeypatch.setattr(agent_conversation, "GovernedConversations", lambda: governed)
+
+    conversation_id = "22222222-2222-4222-8222-222222222222"
+    with agent_conversation.AgentConversationDispatcher() as dispatcher:
+        dispatcher.start_review_work(conversation_id, "subject", "review it")
+        assert dispatcher.review_snapshot(conversation_id) == ("finished", "Review complete")
+    assert str(governed.start.call_args.args[0]) == conversation_id
+    assert governed.start.call_args.args[1] == "review it"
+    assert governed.start.call_args.kwargs == {"title": "subject"}
+
+
 def test_governed_same_delivery_resumes_an_inactive_conversation(monkeypatch):
     # Arrange
     conversation_id = "22222222-2222-4222-8222-222222222222"

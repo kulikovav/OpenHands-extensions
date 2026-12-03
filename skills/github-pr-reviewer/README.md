@@ -3,6 +3,10 @@
 Create an automation that reviews GitHub pull requests when a configurable
 reviewer is requested or a trigger label is applied.
 
+On a governed job, the worker reads its named GitHub token from the job
+environment. It starts separate reviews through the run-scoped Automation API.
+The API does not expose the review conversation's model profile to the job.
+
 ## Trigger
 
 This skill is activated by:
