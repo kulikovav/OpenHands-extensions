@@ -1203,11 +1203,50 @@ def _job_eligible(entry: dict) -> bool:
     return entry.get("setup", {}).get("bundle", {}).get("job_compatible") is True
 
 
+# The bundles proven on a governed target with no inner Agent Server. Each
+# entry declares the proof itself, so this list is what a new manifest must
+# join before a target-wide default may route it to a job.
+JOB_PROVEN_BUNDLES = [
+    "github-agents-md-maintainer",
+    "github-comment-cleanup",
+    "github-delivery-watchdog",
+    "github-issue-to-pr",
+    "github-issue-triage",
+    "github-pr-reviewer",
+    "github-stale-ci-pr-closer",
+    "gitlab-issue-to-mr",
+    "gitlab-mr-reviewer",
+    "gitlab-prd-refiner",
+    "news-digest",
+]
+
+
+@pytest.mark.parametrize("entry_id", JOB_PROVEN_BUNDLES)
+def test_a_proven_bundle_declares_job_compatibility(entry_id: str) -> None:
+    entry = _load(CATALOG_DIR / entry_id / "manifest.json")
+
+    assert entry["setup"]["bundle"]["job_compatible"] is True
+    assert _job_eligible(entry)
+
+
 def test_archived_cleanup_stays_off_the_job_path() -> None:
     entry = _load(CATALOG_DIR / "archived-conversation-cleanup" / "manifest.json")
 
     assert entry["setup"]["bundle"]["job_compatible"] is False
     assert not _job_eligible(entry)
+    assert "archived-conversation-cleanup" not in JOB_PROVEN_BUNDLES
+
+
+def test_only_a_proven_bundle_claims_job_compatibility() -> None:
+    """A target-wide default routes every declared bundle to a job, so a true
+    declaration is the proof list and nothing else."""
+    eligible = sorted(
+        entry["id"]
+        for entry in map(_load, _manifests())
+        if _job_eligible(entry)
+    )
+
+    assert eligible == sorted(JOB_PROVEN_BUNDLES)
 
 
 def test_schema_accepts_a_job_compatibility_declaration_but_only_a_boolean() -> None:

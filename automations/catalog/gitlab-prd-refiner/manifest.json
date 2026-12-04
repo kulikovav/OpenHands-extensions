@@ -94,6 +94,7 @@
       "version": "1.2.0",
       "entrypoint": "python3 main.py",
       "timeout": 1800,
+      "job_compatible": true,
       "files": {
         "main.py": "skills/gitlab-prd-refiner/scripts/main.py",
         "common.py": "skills/gitlab-mr-reviewer/scripts/common.py",

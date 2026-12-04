@@ -102,6 +102,7 @@
       "version": "1.2.4",
       "entrypoint": "python3 worker.py",
       "timeout": 300,
+      "job_compatible": true,
       "files": {
         "main.py": "skills/github-issue-to-pr/scripts/main.py",
         "agent_conversation.py": "skills/github/scripts/agent_conversation.py",

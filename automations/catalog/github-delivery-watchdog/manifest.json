@@ -64,6 +64,7 @@
       "version": "1.0.0",
       "entrypoint": "python3 worker.py",
       "timeout": 300,
+      "job_compatible": true,
       "files": {
         "worker.py": "skills/github-delivery-watchdog/scripts/worker.py",
         "github_client.py": "skills/github/scripts/github_client.py"

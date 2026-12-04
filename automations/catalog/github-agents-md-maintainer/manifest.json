@@ -88,6 +88,7 @@
       "version": "1.1.1",
       "entrypoint": "python3 main.py",
       "timeout": 900,
+      "job_compatible": true,
       "files": {
         "main.py": "skills/github-agents-md-maintainer/scripts/main.py",
         "github_client.py": "skills/github/scripts/github_client.py",

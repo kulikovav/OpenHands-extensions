@@ -58,6 +58,7 @@
       "version": "1.4.2",
       "entrypoint": "python3 worker.py",
       "timeout": 300,
+      "job_compatible": true,
       "files": {
         "worker.py": "skills/github-issue-triage/scripts/worker.py",
         "agent_conversation.py": "skills/github/scripts/agent_conversation.py",
