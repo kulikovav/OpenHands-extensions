@@ -179,19 +179,29 @@ fixed API calls - and the agent is needed only for the part that genuinely needs
 dedupe, per-repo state and the review checkout, and starts a conversation only
 once a pull request actually needs reviewing.
 
-A governed entrypoint job has no inner Agent Server. The GitLab MR reviewer
-can use job mode because it reads its granted `GITLAB_TOKEN` from the environment
-and uses `AUTOMATION_API_URL` and `AUTOMATION_KV_TOKEN` for state and conversation
-dispatch. It does not depend on `AGENT_SERVER_URL` or `SESSION_API_KEY` in job
-mode. An operator selects the stored automation for the pilot.
+A governed entrypoint job has no inner Agent Server. A bundle can use job mode
+when it reads its granted secrets from the environment and uses
+`AUTOMATION_API_URL` and `AUTOMATION_KV_TOKEN` for state and conversation
+dispatch. It must not depend on `AGENT_SERVER_URL` or `SESSION_API_KEY` in job
+mode. A target with `job_bundle_default: true` needs no per-automation
+enrollment.
 
-A bundle that needs cross-conversation authority sets `"job_compatible": false`
-in its `setup.bundle` block and stays on the conversation path.
+Eleven entries declare `"job_compatible": true` in `setup.bundle`:
+`github-agents-md-maintainer`, `github-comment-cleanup`,
+`github-delivery-watchdog`, `github-issue-to-pr`, `github-issue-triage`,
+`github-pr-reviewer`, `github-stale-ci-pr-closer`, `gitlab-issue-to-mr`,
+`gitlab-mr-reviewer`, `gitlab-prd-refiner`, and `news-digest`. The proof for
+each is a job that exits zero and leaves no launcher conversation.
+
+A bundle that needs the inner Agent Server must not declare `true`. A bundle
+that needs cross-conversation authority sets `"job_compatible": false` in its
+`setup.bundle` block and stays on the conversation path.
 `archived-conversation-cleanup` is the documented case: it lists and deletes
 conversations across the whole target, so a job would need the deployment
-session key. The host must not upload such a bundle as job-compatible, and a
-governed target must not enroll its automation. An absent declaration is not a
-proof of compatibility, so the bundle is not eligible for a job.
+session key. Never give that key to a job. The host must not upload such a
+bundle as job-compatible, and a governed target must not enroll its
+automation. An absent declaration is not a proof of compatibility, so the
+bundle is not eligible for a job.
 
 ```jsonc
 "bundle": {
