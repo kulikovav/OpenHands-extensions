@@ -656,6 +656,8 @@ class _FakeCloud:
 
 def _cloud_dispatcher(monkeypatch, cloud):
     monkeypatch.delenv("AGENT_SERVER_URL", raising=False)
+    monkeypatch.delenv("AUTOMATION_RUN_MODE", raising=False)
+    monkeypatch.setenv("OPENHANDS_CLOUD_API_URL", "https://app.example")
     monkeypatch.setenv("SESSION_API_KEY", "session")
     monkeypatch.setenv(
         "AUTOMATION_AGENT_PROFILE_ID", "11111111-1111-4111-8111-111111111111"
@@ -682,8 +684,10 @@ class _FakeGoverned:
     def get(self, conversation_id):
         return self.conversation
 
-    def start(self, conversation_id, prompt):
-        self.started.append({"id": str(conversation_id), "prompt": prompt})
+    def start(self, conversation_id, prompt, *, title=None):
+        self.started.append(
+            {"id": str(conversation_id), "prompt": prompt, "title": title}
+        )
         self.conversation = {"execution_status": "running"}
 
     def run(self, conversation_id):
@@ -694,6 +698,9 @@ class _FakeGoverned:
 
 
 def _governed_dispatcher(monkeypatch, governed):
+    # A governed bundle also carries its own sandbox Agent Server URL; the mode
+    # variable is what selects the run-scoped API.
+    monkeypatch.setenv("AUTOMATION_RUN_MODE", "governed")
     monkeypatch.setenv("AGENT_SERVER_URL", "http://agent")
     monkeypatch.setenv("SESSION_API_KEY", "session")
     monkeypatch.setenv("AUTOMATION_API_URL", "https://g1.example/api/automation")
@@ -724,6 +731,7 @@ def test_governed_run_starts_the_conversation_on_the_target(monkeypatch):
     [started] = governed.started
     assert started["id"] == result["conversation_id"]
     assert started["prompt"] == "review it"
+    assert started["title"] == "repo:pr:7"
     # The run's sandbox is released with the run: no worker-side workspace,
     # profile lookup, or local conversation is used.
     remote_workspace.assert_not_called()
@@ -799,6 +807,111 @@ def test_governed_new_revision_sends_a_turn(monkeypatch):
     assert result["disposition"] == "resumed"
     assert governed.sent == ["review again"]
     assert governed.started == []
+
+
+# --- Which host a run's conversations use ------------------------------------
+
+
+def test_local_run_with_the_kv_store_still_uses_the_agent_server(monkeypatch):
+    """Every local run carries the KV variables; they do not mean governed."""
+    monkeypatch.setenv("AUTOMATION_API_URL", "https://service.example/api/automation")
+    monkeypatch.setenv("AUTOMATION_KV_TOKEN", "kv-token")
+    monkeypatch.delenv("AUTOMATION_RUN_MODE", raising=False)
+    monkeypatch.setattr(
+        agent_conversation,
+        "GovernedConversations",
+        MagicMock(side_effect=AssertionError("governed API used on a local run")),
+    )
+
+    dispatcher = _dispatcher(monkeypatch)
+
+    assert dispatcher._governed is None
+    assert dispatcher._cloud is None
+
+
+def test_cloud_run_with_the_kv_store_still_uses_the_openhands_api(monkeypatch):
+    cloud = _FakeCloud()
+    monkeypatch.setenv("AUTOMATION_API_URL", "https://service.example/api/automation")
+    monkeypatch.setenv("AUTOMATION_KV_TOKEN", "kv-token")
+    monkeypatch.delenv("AUTOMATION_RUN_MODE", raising=False)
+    monkeypatch.setattr(agent_conversation, "CloudConversations", lambda: cloud)
+    monkeypatch.setenv("OPENHANDS_CLOUD_API_URL", "https://app.example")
+    monkeypatch.delenv("AGENT_SERVER_URL", raising=False)
+    monkeypatch.setenv("SESSION_API_KEY", "session")
+    monkeypatch.setenv(
+        "AUTOMATION_EVENT_PAYLOAD", json.dumps({"automation_id": "automation-1"})
+    )
+
+    dispatcher = agent_conversation.AgentConversationDispatcher()
+
+    assert dispatcher._cloud is cloud
+    assert dispatcher._governed is None
+
+
+def test_governed_run_is_selected_without_an_agent_server_or_mode(monkeypatch):
+    governed = _FakeGoverned()
+    monkeypatch.setenv("AUTOMATION_API_URL", "https://service.example/api/automation")
+    monkeypatch.setenv("AUTOMATION_KV_TOKEN", "kv-token")
+    monkeypatch.delenv("AUTOMATION_RUN_MODE", raising=False)
+    monkeypatch.delenv("AGENT_SERVER_URL", raising=False)
+    monkeypatch.delenv("OPENHANDS_CLOUD_API_URL", raising=False)
+    monkeypatch.setenv(
+        "AUTOMATION_EVENT_PAYLOAD", json.dumps({"automation_id": "automation-1"})
+    )
+    monkeypatch.setattr(agent_conversation, "GovernedConversations", lambda: governed)
+
+    dispatcher = agent_conversation.AgentConversationDispatcher()
+
+    assert dispatcher._governed is governed
+    assert dispatcher._cloud is None
+
+
+def test_a_governed_run_reads_a_secret_from_its_environment(monkeypatch):
+    monkeypatch.setenv("AUTOMATION_RUN_MODE", "governed")
+    monkeypatch.setenv("AGENT_SERVER_URL", "http://sandbox-agent")
+    monkeypatch.setenv("REVIEW_TOKEN", "saved-token")
+    monkeypatch.setattr(
+        "openhands.sdk.workspace.RemoteWorkspace",
+        MagicMock(side_effect=AssertionError("read the sandbox agent server")),
+    )
+
+    assert github_client._load_secret("REVIEW_TOKEN") == "saved-token"
+
+
+def test_a_governed_run_never_reads_a_secret_from_its_agent_server(monkeypatch):
+    monkeypatch.setenv("AUTOMATION_RUN_MODE", "governed")
+    monkeypatch.setenv("AGENT_SERVER_URL", "http://sandbox-agent")
+    monkeypatch.delenv("REVIEW_TOKEN", raising=False)
+    monkeypatch.setattr(
+        "openhands.sdk.workspace.RemoteWorkspace",
+        MagicMock(side_effect=AssertionError("read the sandbox agent server")),
+    )
+    monkeypatch.setattr(
+        github_client,
+        "urlopen",
+        MagicMock(side_effect=AssertionError("read the sandbox agent server")),
+    )
+
+    with pytest.raises(ValueError, match="REVIEW_TOKEN is unavailable"):
+        github_client._load_secret("REVIEW_TOKEN")
+
+
+def test_governed_provenance_never_reads_the_sandbox_agent_server(monkeypatch):
+    monkeypatch.setenv("AUTOMATION_RUN_MODE", "governed")
+    monkeypatch.setenv("AGENT_SERVER_URL", "http://sandbox-agent")
+    monkeypatch.setenv("AUTOMATION_API_URL", "https://service.example/api/automation")
+    monkeypatch.setenv("AUTOMATION_KV_TOKEN", "kv-token")
+    monkeypatch.setenv(
+        "AUTOMATION_EVENT_PAYLOAD", json.dumps({"automation_id": "automation-1"})
+    )
+    dispatcher = agent_conversation.AgentConversationDispatcher()
+    monkeypatch.setattr(
+        dispatcher,
+        "_agent_server_get",
+        MagicMock(side_effect=AssertionError("read the sandbox agent server")),
+    )
+
+    assert dispatcher.llm_provenance("conversation") is None
 
 
 def test_cloud_run_starts_a_new_subject_with_the_selected_profile(monkeypatch):

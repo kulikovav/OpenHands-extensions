@@ -9,6 +9,8 @@ the clone it removes.
 import importlib.util
 import json
 import subprocess
+import sys
+import types
 import urllib.error
 from pathlib import Path
 
@@ -1274,3 +1276,75 @@ def test_a_cloud_conversation_without_a_profile_leaves_the_choice_to_openhands(c
     # Assert
     [body] = calls
     assert "agent_profile_id" not in body
+
+
+# ── A governed job keeps its own sandbox Agent Server URL ─────────────────────
+
+
+def _governed_module(monkeypatch, tmp_path):
+    """Import the script as a governed job: mode named, sandbox server set."""
+    monkeypatch.setenv("AUTOMATION_RUN_MODE", "governed")
+    monkeypatch.setenv("AGENT_SERVER_URL", "http://sandbox-agent")
+    monkeypatch.setenv("WORKSPACE_BASE", str(tmp_path / "workspace"))
+    monkeypatch.setenv("GITLAB_TOKEN", "governed-token")
+    spec = importlib.util.spec_from_file_location("gitlab_issue_to_mr_governed", SCRIPT_PATH)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_a_governed_run_uses_the_scoped_api_despite_an_agent_server(
+    monkeypatch, tmp_path
+):
+    """The mode variable names governed; its own sandbox server is not a signal."""
+    module = _governed_module(monkeypatch, tmp_path)
+    calls = []
+
+    class Conversations:
+        def start(self, prompt, *, title=None, workspace_dir=None):
+            calls.append(("start", prompt, title))
+            return "conversation-1"
+
+        def state(self, conversation_id):
+            calls.append(("state", conversation_id))
+            return "running"
+
+        def final_response(self, conversation_id):
+            calls.append(("final_response", conversation_id))
+            return "answer"
+
+    run_conversations = types.ModuleType("run_conversations")
+    run_conversations.RunConversations = Conversations
+    monkeypatch.setitem(sys.modules, "run_conversations", run_conversations)
+    monkeypatch.setattr(
+        module,
+        "_oh_request",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("used the sandbox Agent Server")
+        ),
+    )
+
+    assert module.IS_GOVERNED is True
+    assert module.IS_CLOUD is False
+    assert module.get_secret("GITLAB_TOKEN") == "governed-token"
+    assert (
+        module.create_conversation(
+            "http://sandbox-agent", "key", "prompt", None, title="Weekly issue"
+        )
+        == "conversation-1"
+    )
+    assert (
+        module.conversation_status("http://sandbox-agent", "key", "conversation-1")
+        == "running"
+    )
+    assert (
+        module.conversation_final_response(
+            "http://sandbox-agent", "key", "conversation-1"
+        )
+        == "answer"
+    )
+    assert calls == [
+        ("start", "prompt", "Weekly issue"),
+        ("state", "conversation-1"),
+        ("final_response", "conversation-1"),
+    ]

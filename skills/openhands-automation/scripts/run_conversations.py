@@ -88,10 +88,25 @@ class RunConversations:
         """
         return self.mode == "local"
 
-    def start(self, prompt: str, *, title: str | None = None, workspace_dir=None) -> str:
-        """Start one conversation with `prompt` as its first turn; return its id."""
+    def start(
+        self,
+        prompt: str,
+        *,
+        title: str | None = None,
+        workspace_dir=None,
+        plugins=None,
+    ) -> str:
+        """Start one conversation with `prompt` as its first turn; return its id.
+
+        `plugins` names reviewed plugin sources for a governed conversation.
+        The automation service resolves and pins each source; a local, cloud,
+        or untrusted source is refused there. The local and cloud routes take
+        no plugin list.
+        """
         if self.mode == "governed":
-            return self._start_governed(prompt, title)
+            return self._start_governed(prompt, title, plugins)
+        if plugins:
+            raise ValueError("plugin sources are only supported by a governed run")
         if self.mode == "cloud":
             return self._start_cloud(prompt, title)
         return self._start_local(prompt, title, workspace_dir)
@@ -197,11 +212,13 @@ class RunConversations:
             raise
         return json.loads(raw) if raw.strip() else {}
 
-    def _start_governed(self, prompt, title) -> str:
+    def _start_governed(self, prompt, title, plugins) -> str:
         conversation_id = uuid.uuid4()
         body = {"conversation_id": str(conversation_id), "prompt": prompt}
         if title:
             body["title"] = title
+        if plugins:
+            body["plugins"] = plugins
         self._governed("POST", "/v1/conversations", body)
         return str(conversation_id)
 

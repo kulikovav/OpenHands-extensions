@@ -22,6 +22,10 @@ Each run, for each configured repository:
 
 The run does not wait for the conversation, which can outlast a run, so its outcome
 is recorded by the next one. State lives in the automation KV store.
+
+On a governed target the job starts the conversation through the automation
+service, which pins the skill's reviewed commit and holds the target's session
+key. The job reads the GitHub token from its own environment.
 """
 
 import base64
@@ -56,7 +60,8 @@ DEFAULT_CONFIG = {
 }
 # What the cleanup conversation loads. A plugin-spec run takes the source and the
 # resolved ref of this plugin from AUTOMATION_EXECUTION_SPEC_PATH, so the skill always
-# matches the script; a catalog bundle run is not given one and uses main.
+# matches the script. A governed job takes the deployment's reviewed source from
+# AUTOMATION_PLUGIN_SOURCES; a local or cloud catalog bundle uses the upstream default.
 SKILL_REPO_PATH = "skills/comment-cleanup"
 SKILL_PLUGIN = {"source": "github:OpenHands/extensions", "repo_path": SKILL_REPO_PATH, "ref": "main"}
 TOKEN_SECRET = "GITHUB_PERSONAL_ACCESS_TOKEN"
@@ -84,6 +89,25 @@ CLOUD_API_URL = os.environ.get("OPENHANDS_CLOUD_API_URL", "").rstrip("/")
 AGENT_SERVER_URL = os.environ.get("AGENT_SERVER_URL", "").rstrip("/")
 KV_TOKEN = os.environ.get("AUTOMATION_KV_TOKEN", "")
 KV_BASE = os.environ.get("AUTOMATION_API_URL", "").rstrip("/")
+
+
+def _governed_run() -> bool:
+    """Whether this run has no reachable agent server of its own.
+
+    The service names the mode for every run. A service from before that
+    variable keeps the signal the worker already has: an automation API URL
+    and KV token with no agent-server URL. Such a job can start a conversation
+    only through the automation service, so it must not use the local path.
+    """
+    mode = os.environ.get("AUTOMATION_RUN_MODE", "").strip()
+    if mode in {"local", "cloud"}:
+        return False
+    if mode == "governed":
+        return True
+    return bool(KV_TOKEN and KV_BASE and not AGENT_SERVER_URL) and not IS_CLOUD
+
+
+IS_GOVERNED = _governed_run()
 
 
 def load_config(directory: Path | None = None) -> dict:
@@ -123,6 +147,36 @@ def skill_plugin() -> dict:
     return skill
 
 
+def governed_skill_plugin() -> dict:
+    """The reviewed source the service resolves for this run's skill.
+
+    A governed job has no execution spec of its own; the service passes the
+    deployment's reviewed plugin sources in ``AUTOMATION_PLUGIN_SOURCES``. The
+    start carries the source and path only: the service pins the commit and
+    refuses anything outside that list.
+    """
+    raw = os.environ.get("AUTOMATION_PLUGIN_SOURCES", "").strip()
+    try:
+        sources = json.loads(raw) if raw else []
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("AUTOMATION_PLUGIN_SOURCES is not valid JSON") from exc
+    entries = [
+        entry for entry in sources if isinstance(entry, dict) and entry.get("source")
+    ]
+    match = next(
+        (entry for entry in entries if entry.get("repo_path") == SKILL_REPO_PATH), None
+    )
+    if match is None and len(entries) == 1:
+        match = entries[0]
+    if match is None:
+        raise RuntimeError(
+            "This governed run has no reviewed plugin source for the "
+            f"`comment-cleanup` skill. Add {SKILL_REPO_PATH} to the deployment's "
+            "AUTOMATION_PLUGIN_SOURCES and re-run the automation."
+        )
+    return {"source": match["source"], "repo_path": SKILL_REPO_PATH}
+
+
 def now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
@@ -155,6 +209,18 @@ def get_secret(name: str) -> str | None:
 
 def resolve_github_token() -> tuple[str, str]:
     """Return the token and the environment variable the agent reads it from."""
+    if IS_GOVERNED:
+        # The job's own environment carries the run's secret grants; there is
+        # no agent-server secret route to call and no session key to call it.
+        for name in (TOKEN_SECRET, CLOUD_TOKEN_ENV):
+            token = os.environ.get(name)
+            if token:
+                return token, name
+        raise RuntimeError(
+            f"{TOKEN_SECRET} is not set in this run's environment. Add it to the "
+            "automation's secret grants with permission to write contents and "
+            "pull requests."
+        )
     token = get_secret(TOKEN_SECRET)
     if token:
         return token, TOKEN_SECRET
@@ -329,7 +395,21 @@ def _local_agent() -> dict:
     return {"kind": "Agent", "llm": llm, "tools": [{"name": "terminal"}, {"name": "file_editor"}]}
 
 
+def _run_conversations():
+    """The shared helper that targets the run's conversation host."""
+    from run_conversations import RunConversations
+
+    return RunConversations()
+
+
 def start_conversation(prompt: str, title: str, workspace_dir: Path | None, token_env: str) -> str:
+    if IS_GOVERNED:
+        # The service starts the conversation on the run's target and pins the
+        # skill's commit from its reviewed sources; this job never holds the
+        # target's session key.
+        return _run_conversations().start(
+            prompt, title=title, plugins=[governed_skill_plugin()]
+        )
     message = {"role": "user", "content": [{"type": "text", "text": prompt}]}
     if IS_CLOUD:
         conversation_id = uuid.uuid4().hex
@@ -359,6 +439,8 @@ def start_conversation(prompt: str, title: str, workspace_dir: Path | None, toke
 
 
 def conversation_status(conversation_id: str) -> str:
+    if IS_GOVERNED:
+        return _run_conversations().state(conversation_id) or "unknown"
     if not IS_CLOUD:
         return agent_request("GET", f"/api/conversations/{conversation_id}").get("execution_status", "unknown")
     found = cloud_request("GET", f"/api/v1/app-conversations?ids={conversation_id}")
@@ -380,6 +462,8 @@ def conversation_status(conversation_id: str) -> str:
 
 
 def conversation_final_message(conversation_id: str) -> str:
+    if IS_GOVERNED:
+        return _run_conversations().final_response(conversation_id)
     if not IS_CLOUD:
         return agent_request("GET", f"/api/conversations/{conversation_id}/agent_final_response").get("response", "")
     events = cloud_request(
@@ -449,7 +533,7 @@ def release_checkout(pending: dict) -> None:
 
 def build_prompt(repo: str, base_branch: str, branch: str, files: list[str], draft: bool, token_env: str) -> str:
     remote = f"https://x-access-token:${token_env}@github.com/{repo}.git"
-    if IS_CLOUD:
+    if IS_CLOUD or IS_GOVERNED:
         workspace = (
             f"Clone `{base_branch}` into a new directory and work inside it:\n"
             f"`git clone --depth 1 --branch {base_branch} \"{remote}\" repo && cd repo && git checkout -b {branch}`"
@@ -563,8 +647,10 @@ def _process_repo(token: str, token_env: str, repo: str, config: dict, state: di
     today = now_iso()[:10]
     branch = f"{config['branch_prefix']}/{today}-{uuid.uuid4().hex[:6]}"
     # On a local Agent Canvas the clone becomes the conversation's workspace; on
-    # OpenHands Cloud and Enterprise the conversation clones in a sandbox of its own.
-    checkout = (Path(tempfile.mkdtemp(prefix="comment-cleanup-")) if IS_CLOUD
+    # OpenHands Cloud, Enterprise, and a governed job the conversation clones in
+    # a sandbox of its own. The governed job clones only to pick the files.
+    remote_workspace = IS_CLOUD or IS_GOVERNED
+    checkout = (Path(tempfile.mkdtemp(prefix="comment-cleanup-")) if remote_workspace
                 else checkouts_root() / repo.replace("/", "__") / branch.rsplit("/", 1)[1]) / "repo"
     checkout.parent.mkdir(parents=True, exist_ok=True)
     keep = False
@@ -581,7 +667,11 @@ def _process_repo(token: str, token_env: str, repo: str, config: dict, state: di
         if not selection.queue:
             return
 
-        if not IS_CLOUD:
+        if IS_GOVERNED:
+            # Fail before the pending record names a conversation that the
+            # service would refuse, which would park the repository.
+            governed_skill_plugin()
+        if not remote_workspace:
             git(["config", "core.pager", "cat"], cwd=checkout)
             git(["checkout", "--quiet", "-b", branch], cwd=checkout)
         prompt = build_prompt(repo, base_branch, branch, list(selection.queue),
@@ -589,8 +679,8 @@ def _process_repo(token: str, token_env: str, repo: str, config: dict, state: di
         # If state cannot be stored, fail before starting a conversation the next run would not know about.
         save_state(repo, state)
         conversation_id = start_conversation(prompt, f"Comment cleanup: {repo} ({today})",
-                                             None if IS_CLOUD else checkout, token_env)
-        keep = not IS_CLOUD
+                                             None if remote_workspace else checkout, token_env)
+        keep = not remote_workspace
         state["pending"] = {
             "conversation_id": conversation_id,
             "branch": branch,
@@ -606,11 +696,12 @@ def _process_repo(token: str, token_env: str, repo: str, config: dict, state: di
 
 
 def main() -> None:
-    if IS_CLOUD and not kv_available():
-        # A cloud run starts in a fresh sandbox, so a state file would not survive it.
+    if (IS_CLOUD or IS_GOVERNED) and not kv_available():
+        # A cloud or governed run starts in a fresh sandbox, so a state file
+        # would not survive it.
         raise RuntimeError(
-            "The automation KV store is required on OpenHands Cloud and Enterprise, "
-            "but AUTOMATION_KV_TOKEN is not set for this run."
+            "The automation KV store is required for this run, "
+            "but AUTOMATION_KV_TOKEN or AUTOMATION_API_URL is not set."
         )
     if not shutil.which("git"):
         raise RuntimeError("git is not available in the automation runtime")

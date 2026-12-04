@@ -1193,6 +1193,35 @@ def test_schema_refuses_an_unsafe_bundle(case: str, override: dict) -> None:
     assert list(VALIDATOR.iter_errors(entry)), f"schema admitted {case}"
 
 
+def _job_eligible(entry: dict) -> bool:
+    """Whether a catalog bundle may run as a governed one-shot job.
+
+    A job has no inner Agent Server, so only an explicit true declaration is
+    proof. An absent declaration is not proof, and false keeps the bundle on
+    the conversation path.
+    """
+    return entry.get("setup", {}).get("bundle", {}).get("job_compatible") is True
+
+
+def test_archived_cleanup_stays_off_the_job_path() -> None:
+    entry = _load(CATALOG_DIR / "archived-conversation-cleanup" / "manifest.json")
+
+    assert entry["setup"]["bundle"]["job_compatible"] is False
+    assert not _job_eligible(entry)
+
+
+def test_schema_accepts_a_job_compatibility_declaration_but_only_a_boolean() -> None:
+    entry = deepcopy(
+        _load(CATALOG_DIR / "archived-conversation-cleanup" / "manifest.json")
+    )
+
+    entry["setup"]["bundle"]["job_compatible"] = True
+    assert list(VALIDATOR.iter_errors(entry)) == []
+
+    entry["setup"]["bundle"]["job_compatible"] = "false"
+    assert list(VALIDATOR.iter_errors(entry))
+
+
 def test_a_direct_entry_declares_exactly_one_creation_archetype() -> None:
     entry = deepcopy(_load(CATALOG_DIR / "github-pr-reviewer" / "manifest.json"))
     entry["setup"]["prompt"] = "Review pull requests."

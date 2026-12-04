@@ -5,7 +5,12 @@ import re
 
 import main as workflow
 from agent_conversation import AgentConversationDispatcher
-from github_client import GitHubRepository, is_cloud_run, run_repositories
+from github_client import (
+    GitHubRepository,
+    is_cloud_run,
+    is_governed_run,
+    run_repositories,
+)
 
 
 class IssueToPR(GitHubRepository):
@@ -19,9 +24,11 @@ class IssueToPR(GitHubRepository):
             checkout = (
                 f"create and check out `{branch}` from the repository's base branch"
             )
-        if is_cloud_run():
-            # OpenHands initializes a Git repository in a conversation's working
-            # directory, so the repository cannot be cloned into it.
+        if is_governed_run() or is_cloud_run():
+            # The conversation runs in a sandbox of its own, so the worker's
+            # checkout is not visible to it and it clones its own. OpenHands
+            # initializes a Git repository in the working directory, so the
+            # repository cannot be cloned into it.
             return (
                 "Clone the repository into a new directory with "
                 f"`GH_TOKEN=${{{token}}} gh repo clone {self.repository} repo` and "

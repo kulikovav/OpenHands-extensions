@@ -266,7 +266,9 @@ DRAFT_TITLE_PREFIX = "Draft: "
 # Cloud or Enterprise is handed the OpenHands API instead.
 _CLOUD_API_URL = os.environ.get("OPENHANDS_CLOUD_API_URL", "").rstrip("/")
 IS_CLOUD = bool(_CLOUD_API_URL) and not os.environ.get("AGENT_SERVER_URL")
-IS_GOVERNED = os.environ.get("AUTOMATION_RUN_MODE") == "governed" and not os.environ.get("AGENT_SERVER_URL")
+# A governed bundle is handed its own sandbox Agent Server URL too, so the mode
+# variable alone names it.
+IS_GOVERNED = os.environ.get("AUTOMATION_RUN_MODE") == "governed"
 # How a GitLab request carries the token. The token of a connected GitLab
 # integration is an OAuth token, which GitLab only accepts as a bearer token; a
 # personal access token is accepted either way.

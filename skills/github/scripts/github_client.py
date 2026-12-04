@@ -30,6 +30,31 @@ def is_cloud_run() -> bool:
     )
 
 
+def _run_mode() -> str:
+    """Which service hosts this run's conversations: local, cloud, or governed.
+
+    Kept in step with ``agent_conversation._run_mode``; this module is bundled
+    without that one by automations that never start a conversation.
+    """
+    mode = os.environ.get("AUTOMATION_RUN_MODE", "").strip()
+    if mode in {"cloud", "governed", "local"}:
+        return mode
+    if is_cloud_run():
+        return "cloud"
+    if (
+        os.environ.get("AUTOMATION_API_URL")
+        and os.environ.get("AUTOMATION_KV_TOKEN")
+        and not os.environ.get("AGENT_SERVER_URL")
+    ):
+        return "governed"
+    return "local"
+
+
+def is_governed_run() -> bool:
+    """Whether this run is a governed job with no reachable control plane."""
+    return _run_mode() == "governed"
+
+
 def _load_cloud_secret(name: str) -> str | None:
     """Read one named secret of this run's sandbox from the OpenHands API."""
     api = os.environ["OPENHANDS_CLOUD_API_URL"].rstrip("/")
@@ -52,6 +77,11 @@ def _load_secret(name: str) -> str:
     value = os.environ.get(name)
     if value:
         return value
+
+    if is_governed_run():
+        # A governed bundle gets the run's profile secrets in its environment.
+        # Its sandbox Agent Server holds no such secret store, so never read it.
+        raise ValueError(f"The GitHub credential {name} is unavailable")
 
     if is_cloud_run():
         value = _load_cloud_secret(name)
@@ -160,9 +190,13 @@ class GitHubRepository:
 
     @property
     def github_instructions(self):
-        # A cloud conversation runs in a sandbox of its own, so this run's
-        # workspace path means nothing to it.
-        where = "your working directory" if is_cloud_run() else self.project
+        # A cloud or governed conversation runs in a sandbox of its own, so this
+        # run's workspace path means nothing to it.
+        where = (
+            "your working directory"
+            if is_cloud_run() or is_governed_run()
+            else self.project
+        )
         return (
             f"Use `GH_TOKEN=${self.token_name} gh api` for GitHub requests. "
             "Never print the credential value. "

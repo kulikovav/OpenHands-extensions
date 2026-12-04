@@ -543,6 +543,9 @@ class KVHandler(BaseHTTPRequestHandler):
 
     store: dict = {}
     max_value_size = 64 * 1024
+    conversations: list[dict] = []
+    conversation_status = "finished"
+    final_response = ""
 
     def log_message(self, *args):
         pass
@@ -553,10 +556,27 @@ class KVHandler(BaseHTTPRequestHandler):
         self.wfile.write(json.dumps(body).encode())
 
     def do_GET(self):
+        if self.path.endswith("/final_response"):
+            return self.reply(200, {"response": self.final_response})
+        if "/v1/conversations/" in self.path:
+            conversation_id = self.path.rsplit("/", 1)[1]
+            return self.reply(
+                200,
+                {
+                    "conversation_id": conversation_id,
+                    "execution_status": self.conversation_status,
+                },
+            )
         key = self.path.rsplit("/", 1)[1]
         if key not in self.store:
             return self.reply(404, {"detail": "not found"})
         self.reply(200, {"key": key, "value": self.store[key]})
+
+    def do_POST(self):
+        assert self.headers["Authorization"] == "Bearer kv-token"
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.conversations.append(body)
+        self.reply(200, {"conversation_id": body["conversation_id"]})
 
     def do_PUT(self):
         assert self.headers["Authorization"] == "Bearer kv-token"
@@ -575,6 +595,9 @@ def kv(monkeypatch, local_env):
     server = HTTPServer(("127.0.0.1", 0), KVHandler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     monkeypatch.setattr(KVHandler, "store", {})
+    monkeypatch.setattr(KVHandler, "conversations", [])
+    monkeypatch.setattr(KVHandler, "conversation_status", "finished")
+    monkeypatch.setattr(KVHandler, "final_response", "")
     monkeypatch.setenv("AUTOMATION_KV_TOKEN", "kv-token")
     monkeypatch.setenv("AUTOMATION_API_URL", f"http://127.0.0.1:{server.server_port}/api/automation")
     yield KVHandler
@@ -633,3 +656,61 @@ def test_no_conversation_is_started_when_state_cannot_be_stored(run, monkeypatch
         run()
 
     assert run.conversations.started == []
+
+
+# ── Governed jobs ─────────────────────────────────────────────────────────────
+
+
+def test_a_governed_run_starts_one_skill_conversation_and_reads_its_answer(
+    monkeypatch, kv, repo, tmp_path
+):
+    """The job asks the service for the skill conversation and holds no session key."""
+    monkeypatch.delenv("AGENT_SERVER_URL")
+    monkeypatch.delenv("OPENHANDS_CLOUD_API_URL", raising=False)
+    monkeypatch.setenv("AUTOMATION_RUN_MODE", "governed")
+    monkeypatch.setenv("GITHUB_PERSONAL_ACCESS_TOKEN", "tok")
+    monkeypatch.setenv(
+        "AUTOMATION_PLUGIN_SOURCES",
+        json.dumps(
+            [
+                {
+                    "source": "github:acme/extensions-fork",
+                    "ref": "a" * 40,
+                    "repo_path": "skills/comment-cleanup",
+                }
+            ]
+        ),
+    )
+    monkeypatch.setattr(kv, "final_response", "Nothing to clean.\nCLEANUP_RESULT: NO_CHANGES")
+    monkeypatch.syspath_prepend(str(ROOT / "skills" / "openhands-automation" / "scripts"))
+    module = load_scripts(monkeypatch, PLUGIN_SCRIPTS)
+
+    def never_the_agent_server(*args, **kwargs):
+        raise AssertionError("a governed run must not call the agent server")
+
+    monkeypatch.setattr(module, "agent_request", never_the_agent_server)
+    monkeypatch.setattr(module, "get_secret", never_the_agent_server)
+    remote_root = tmp_path / "remote"
+    (remote_root / "acme").mkdir(parents=True)
+    git(tmp_path, "clone", "-q", "--bare", str(repo), str(remote_root / "acme" / "widget.git"))
+    monkeypatch.setattr(module, "GITHUB_GIT_URL", remote_root.as_uri())
+    github = FakeGitHub()
+    monkeypatch.setattr(module, "github_request", github.request)
+    monkeypatch.setattr(module, "github_paginate", github.paginate)
+    config = dict(module.DEFAULT_CONFIG, repos=[REPO])
+
+    module.process_repo("tok", "GITHUB_PERSONAL_ACCESS_TOKEN", REPO, config)
+
+    [started] = kv.conversations
+    assert started["title"].startswith(f"Comment cleanup: {REPO} (")
+    assert started["plugins"] == [
+        {"source": "github:acme/extensions-fork", "repo_path": "skills/comment-cleanup"}
+    ]
+    assert module.load_state(REPO)["pending"]["conversation_id"] == started["conversation_id"]
+
+    module.process_repo("tok", "GITHUB_PERSONAL_ACCESS_TOKEN", REPO, config)
+
+    state = module.load_state(REPO)
+    assert state["pending"] is None
+    assert state["runs"][-1]["finalized"] == "no changes"
+    assert len(kv.conversations) == 1, "one conversation, finalized by the next run"

@@ -7,9 +7,10 @@ import sys
 from pathlib import Path
 from unittest.mock import Mock
 from urllib.parse import unquote
+from uuid import NAMESPACE_URL, uuid5
 
 import pytest
-from github_automation_helpers import worker
+from github_automation_helpers import AUTOMATION_ID, governed_service, worker
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills/github-issue-triage/scripts"
 
@@ -455,3 +456,58 @@ def test_publisher_policy_is_scanner_fingerprint_source(triage, tmp_path):
     config.write_text(json.dumps({"repos": [run.repository]}))
     run.run()
     assert p.fingerprint(issue(), [], "triage-bot") in run.dispatcher.deliver.call_args.kwargs["prompt"]
+
+
+def _governed_triage(module, dispatcher):
+    """One worker instance whose GitHub reads need no network."""
+    run = object.__new__(module.IssueTriage)
+    run.repository = "owner/repo"
+    run.config = {}
+    run.token_name = "GITHUB_PERSONAL_ACCESS_TOKEN"
+    run.dispatcher = dispatcher
+    run.open_issues = lambda: [issue()]
+    run.api = lambda *args: {"login": "triage-bot"}
+    run.gh = lambda *args: {"id": 9876}
+    run.gh_pages = lambda *args: []
+    run.dependencies_complete = lambda item: True
+    return run
+
+
+def test_governed_run_starts_the_triage_conversation_on_the_target(
+    tmp_path, monkeypatch
+):
+    """A job with no Agent Server starts through the run-scoped API."""
+    monkeypatch.delitem(sys.modules, "triage_publication", raising=False)
+    module = worker("github-issue-triage", tmp_path, monkeypatch)
+    with governed_service(monkeypatch) as service:
+        conversations = sys.modules["agent_conversation"]
+        monkeypatch.setattr(
+            conversations,
+            "RemoteWorkspace",
+            Mock(side_effect=AssertionError("used the sandbox Agent Server")),
+        )
+        monkeypatch.setattr(
+            conversations,
+            "CloudConversations",
+            Mock(side_effect=AssertionError("used the OpenHands API")),
+        )
+
+        first = _governed_triage(module, module.AgentConversationDispatcher())
+        with first.dispatcher:
+            first.run()
+        # A retried job loads a fresh dispatcher; the delivery record and the
+        # stable conversation id are what stop a second conversation.
+        retry = _governed_triage(module, module.AgentConversationDispatcher())
+        with retry.dispatcher:
+            retry.run()
+
+        assert first.dispatcher._workspace is None
+        assert len(service.starts) == 1
+        [start] = service.starts
+        assert start["conversation_id"] == str(
+            uuid5(NAMESPACE_URL, f"{AUTOMATION_ID}:9876:issue:7")
+        )
+        assert start["title"] == "9876:issue:7"
+        assert "Triage this issue" in start["prompt"]
+        assert "Only owner/repo issue #7 is in scope" in start["prompt"]
+        assert all("workspace" not in body for body in service.starts)

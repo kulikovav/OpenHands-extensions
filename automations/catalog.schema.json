@@ -259,6 +259,10 @@
           "maxLength": 500,
           "pattern": "^[A-Za-z0-9 ._/-]+$"
         },
+        "job_compatible": {
+          "description": "Whether a governed target may run this bundle as a one-shot job, where the sandbox has no inner Agent Server. Absent means the host does not treat the bundle as job-compatible. Set false when the script lists or deletes conversations across the whole target, or otherwise needs authority a run must not receive. Such a bundle stays on the conversation path.",
+          "type": "boolean"
+        },
         "setupScript": {
           "description": "Path inside the tarball to a script run once before the entrypoint, such as `setup.sh`. Absent when the bundle needs no installation step, which is the case for a standard-library script.",
           "type": "string",

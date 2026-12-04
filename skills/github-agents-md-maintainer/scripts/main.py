@@ -204,7 +204,9 @@ AGENTS_FILE = "AGENTS.md"
 # Cloud or Enterprise is handed the OpenHands API instead.
 _CLOUD_API_URL = os.environ.get("OPENHANDS_CLOUD_API_URL", "").rstrip("/")
 IS_CLOUD = bool(_CLOUD_API_URL) and not os.environ.get("AGENT_SERVER_URL")
-IS_GOVERNED = os.environ.get("AUTOMATION_RUN_MODE") == "governed" and not os.environ.get("AGENT_SERVER_URL")
+# A governed bundle is handed its own sandbox Agent Server URL too, so the mode
+# variable alone names it.
+IS_GOVERNED = os.environ.get("AUTOMATION_RUN_MODE") == "governed"
 # The environment variable the agent reads the GitHub token from. On a cloud run
 # with no secret of this name, it is the user's connected GitHub integration.
 _TOKEN_ENV = "GITHUB_PERSONAL_ACCESS_TOKEN"

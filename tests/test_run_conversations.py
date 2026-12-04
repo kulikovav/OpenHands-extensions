@@ -170,6 +170,37 @@ class RunConversationsTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "AUTOMATION_API_URL"):
             run_conversations.RunConversations().start("Review")
 
+    def test_a_governed_start_carries_the_reviewed_plugins_it_was_given(self):
+        # Arrange
+        os.environ["AUTOMATION_RUN_MODE"] = "governed"
+        os.environ["AUTOMATION_API_URL"] = self.url
+        os.environ["AUTOMATION_KV_TOKEN"] = "run-token"
+        plugins = [
+            {
+                "source": "github:acme/extensions",
+                "repo_path": "skills/comment-cleanup",
+            }
+        ]
+
+        # Act
+        run_conversations.RunConversations().start("Clean the comments", plugins=plugins)
+
+        # Assert
+        path, body = self.app["calls"][-1]
+        self.assertEqual(path, "/v1/conversations")
+        self.assertEqual(body["plugins"], plugins)
+
+    def test_a_local_run_refuses_a_plugin_source(self):
+        # Arrange: only a governed target resolves a plugin source.
+        os.environ["AUTOMATION_RUN_MODE"] = "local"
+        os.environ["AGENT_SERVER_URL"] = self.url
+        os.environ["SESSION_API_KEY"] = "session"
+        conversations = run_conversations.RunConversations()
+
+        # Act / Assert
+        with self.assertRaisesRegex(ValueError, "only supported by a governed run"):
+            conversations.start("Clean", plugins=[{"source": "github:acme/extensions"}])
+
 
 if __name__ == "__main__":
     unittest.main()

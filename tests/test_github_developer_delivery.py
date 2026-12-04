@@ -1,8 +1,10 @@
 """Contract tests for independent developer delivery."""
 
+import sys
 from unittest.mock import Mock
+from uuid import NAMESPACE_URL, uuid5
 
-from github_automation_helpers import worker
+from github_automation_helpers import AUTOMATION_ID, governed_service, worker
 
 
 def _developer(tmp_path, monkeypatch):
@@ -127,6 +129,77 @@ def test_developer_continues_after_one_submission_fails(tmp_path, monkeypatch):
         "55:issue:1",
         "55:issue:2",
     ]
+
+
+def _governed_developer(module, dispatcher):
+    """One worker instance whose GitHub reads need no network."""
+    run = object.__new__(module.IssueToPR)
+    run.config = {
+        "trigger_label": "ready-for-dev",
+        "branch_prefix": "openhands/issue",
+        "review_label": "openhands-review",
+    }
+    run.repository = "owner/repo"
+    run.token_name = "FACTORY_GITHUB_DEVELOPER_TOKEN"
+    run.dispatcher = dispatcher
+    run.dependencies_complete = lambda issue: True
+    run.statuses = lambda sha: {}
+    run.open_issues = lambda: [
+        {
+            "number": 7,
+            "title": "Add retries",
+            "updated_at": "u7",
+            "labels": [{"name": "ready-for-dev"}],
+        }
+    ]
+    run.gh_pages = lambda path: []
+    run.gh = lambda method, path: (
+        {"id": 55, "default_branch": "main"}
+        if path == ""
+        else {"object": {"sha": "base"}}
+    )
+    return run
+
+
+def test_governed_run_starts_the_issue_conversation_on_the_target(
+    tmp_path, monkeypatch
+):
+    """A job with no Agent Server starts through the run-scoped API."""
+    module = worker("github-issue-to-pr", tmp_path, monkeypatch)
+    with governed_service(monkeypatch) as service:
+        conversations = sys.modules["agent_conversation"]
+        monkeypatch.setattr(
+            conversations,
+            "RemoteWorkspace",
+            Mock(side_effect=AssertionError("used the sandbox Agent Server")),
+        )
+        monkeypatch.setattr(
+            conversations,
+            "CloudConversations",
+            Mock(side_effect=AssertionError("used the OpenHands API")),
+        )
+
+        first = _governed_developer(module, module.AgentConversationDispatcher())
+        with first.dispatcher:
+            first.run()
+        # A retried job loads a fresh dispatcher; the delivery record and the
+        # stable conversation id are what stop a second conversation.
+        retry = _governed_developer(module, module.AgentConversationDispatcher())
+        with retry.dispatcher:
+            retry.run()
+
+        assert first.dispatcher._workspace is None
+        assert len(service.starts) == 1
+        [start] = service.starts
+        assert start["conversation_id"] == str(
+            uuid5(NAMESPACE_URL, f"{AUTOMATION_ID}:55:issue:7")
+        )
+        assert start["title"] == "55:issue:7"
+        assert "#7" in start["prompt"]
+        assert "openhands/issue-7" in start["prompt"]
+        assert "FACTORY_GITHUB_DEVELOPER_TOKEN" in start["prompt"]
+        assert "gh repo clone owner/repo repo" in start["prompt"]
+        assert all("workspace" not in body for body in service.starts)
 
 
 def test_developer_skips_open_pr_awaiting_review(tmp_path, monkeypatch):

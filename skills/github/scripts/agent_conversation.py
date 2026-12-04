@@ -29,6 +29,32 @@ except ImportError:
 
 _CONVERSATION_KEY_PREFIX = "agent-conversation-"
 
+
+def _run_mode() -> str:
+    """Which service hosts this run's conversations: local, cloud, or governed.
+
+    ``AUTOMATION_RUN_MODE`` is authoritative. A governed bundle also carries its
+    own sandbox Agent Server URL, whose conversations die with the run, so that
+    URL alone cannot tell a governed run from a local one. The KV variables are
+    present on every run; they only select governed when no Agent Server or
+    OpenHands API is configured, as on a service that predates the mode variable.
+    """
+    mode = os.environ.get("AUTOMATION_RUN_MODE", "").strip()
+    if mode in {"cloud", "governed", "local"}:
+        return mode
+    if os.environ.get("OPENHANDS_CLOUD_API_URL") and not os.environ.get(
+        "AGENT_SERVER_URL"
+    ):
+        return "cloud"
+    if (
+        os.environ.get("AUTOMATION_API_URL")
+        and os.environ.get("AUTOMATION_KV_TOKEN")
+        and not os.environ.get("AGENT_SERVER_URL")
+    ):
+        return "governed"
+    return "local"
+
+
 # How long a conversation the OpenHands API was asked to start may take to
 # appear before the start is taken to have failed and is made again.
 _CLOUD_START_GRACE_SECONDS = 10 * 60
@@ -275,13 +301,9 @@ class AgentConversationDispatcher:
         self.profile_id = UUID(profile_id) if profile_id else None
         payload = json.loads(os.environ["AUTOMATION_EVENT_PAYLOAD"])
         self.automation_id = str(payload["automation_id"])
-        self._governed = (
-            GovernedConversations()
-            if os.environ.get("AUTOMATION_API_URL")
-            and os.environ.get("AUTOMATION_KV_TOKEN")
-            else None
-        )
-        self._cloud = None if self._governed or self.agent_url else CloudConversations()
+        mode = _run_mode()
+        self._governed = GovernedConversations() if mode == "governed" else None
+        self._cloud = CloudConversations() if mode == "cloud" else None
         self.api_key = os.environ.get("SESSION_API_KEY") if self._governed else os.environ["SESSION_API_KEY"]
         self._workspace: RemoteWorkspace | None = None
         self._secrets = {}
@@ -353,6 +375,7 @@ class AgentConversationDispatcher:
             disposition, conversation_id = self._deliver_governed(
                 record,
                 conversation_id,
+                subject,
                 prompt,
                 same_delivery,
                 same_head,
@@ -440,7 +463,10 @@ class AgentConversationDispatcher:
         name comes from the launching agent profile only while that profile is
         still at its launch revision, and is `unknown` otherwise.
         """
-        if self._governed and not self.agent_url:
+        if self._governed:
+            # The run-scoped API has no provenance route, and the agent server
+            # this worker carries is the sandbox's own, which does not host the
+            # conversation.
             return None
         if self._cloud:
             conversation = self._cloud.get(conversation_id)
@@ -547,7 +573,14 @@ class AgentConversationDispatcher:
         return "resumed", current_id
 
     def _deliver_governed(
-        self, record, conversation_id, prompt, same_delivery, same_head, can_retry
+        self,
+        record,
+        conversation_id,
+        subject,
+        prompt,
+        same_delivery,
+        same_head,
+        can_retry,
     ) -> tuple[str, UUID]:
         """Deliver through the automation service to the governed target.
 
@@ -560,7 +593,9 @@ class AgentConversationDispatcher:
         current_id = record.get("conversation_id") or conversation_id
         conversation = self._governed.get(current_id)
         if conversation is None:
-            self._governed.start(current_id, _render(prompt, current_id))
+            self._governed.start(
+                current_id, _render(prompt, current_id), title=subject
+            )
             return "created", current_id
 
         status = conversation.get("execution_status")

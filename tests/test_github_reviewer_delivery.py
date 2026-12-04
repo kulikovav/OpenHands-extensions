@@ -10,7 +10,7 @@ from uuid import NAMESPACE_URL, uuid5
 import pytest
 from openhands.sdk.conversation.state import ConversationExecutionStatus
 
-from github_automation_helpers import worker
+from github_automation_helpers import AUTOMATION_ID, governed_service, worker
 
 
 def _reviews(
@@ -3290,3 +3290,101 @@ def test_priority_gates_real_handoff(
     submitted = {"id": 42} if trigger_kind == "submitted" else None
     assert run._finish_completed_review(pr, trigger, submitted_review=submitted)
     assert writes == ([{"reviewers": ["maintainer"]}] if expected else [])
+
+
+# --------------------------------------------------------------------------- #
+# Governed jobs: a run with no inner Agent Server starts through the scoped API.
+# --------------------------------------------------------------------------- #
+
+
+def _governed_reviewer(module, dispatcher):
+    """One reviewer whose GitHub reads need no network."""
+    pr = {
+        "number": 7,
+        "title": "Fix it",
+        "body": "Body",
+        "html_url": "https://github.com/owner/repo/pull/7",
+        "created_at": "2026-01-01T00:00:00Z",
+        "user": {"login": "author"},
+        "base": {"ref": "main"},
+        "head": {"ref": "feature", "sha": "head-2"},
+        "labels": [{"name": "openhands-review"}],
+        "draft": False,
+        "requested_reviewers": [],
+        "changed_files": 1,
+        "additions": 1,
+        "deletions": 0,
+    }
+
+    def gh(method, path):
+        if path == "":
+            return {"id": 99}
+        if path == "/pulls/7":
+            return pr
+        raise AssertionError(f"unexpected GitHub read {method} {path}")
+
+    def gh_pages(path):
+        if path.startswith("/pulls?state=open"):
+            return [pr]
+        if path == "/pulls/7/reviews":
+            return []
+        raise AssertionError(f"unexpected GitHub page {path}")
+
+    run = object.__new__(module.PullRequestReviewer)
+    run.config = {"trigger_label": "openhands-review"}
+    run.repository = "owner/repo"
+    run.token = "token"
+    run.token_name = "FACTORY_GITHUB_REVIEWER_TOKEN"
+    run.github_login = "all-hands-bot"
+    run.dispatcher = dispatcher
+    run.gh = gh
+    run.gh_pages = gh_pages
+    run.check_runs = lambda sha: []
+    run.workflow_runs = lambda sha: []
+    run.statuses = lambda sha: {}
+    run.required_check_contexts = lambda number: []
+    return run
+
+
+def test_governed_run_starts_the_review_on_the_target(tmp_path, monkeypatch):
+    """A job with no Agent Server starts through the run-scoped API."""
+    module = worker("github-pr-reviewer", tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        module.workflow,
+        "_latest_trigger_label_event",
+        lambda *args: {"id": 7, "created_at": "2026-01-01T00:00:00Z"},
+    )
+    module.PullRequestReviewer.scan_intake = None
+    with governed_service(monkeypatch) as service:
+        conversations = sys.modules["agent_conversation"]
+        monkeypatch.setattr(
+            conversations,
+            "RemoteWorkspace",
+            Mock(side_effect=AssertionError("used the sandbox Agent Server")),
+        )
+        monkeypatch.setattr(
+            conversations,
+            "CloudConversations",
+            Mock(side_effect=AssertionError("used the OpenHands API")),
+        )
+
+        first = _governed_reviewer(module, module.AgentConversationDispatcher())
+        with first.dispatcher:
+            first.run()
+        # A retried job loads a fresh dispatcher; the delivery record and the
+        # stable conversation id are what stop a second conversation.
+        retry = _governed_reviewer(module, module.AgentConversationDispatcher())
+        with retry.dispatcher:
+            retry.run()
+
+        assert first.dispatcher._workspace is None
+        assert len(service.starts) == 1
+        [start] = service.starts
+        assert start["conversation_id"] == str(
+            uuid5(NAMESPACE_URL, f"{AUTOMATION_ID}:99:pr:7")
+        )
+        assert start["title"] == "99:pr:7"
+        assert "fetch PR #7" in start["prompt"]
+        assert "check out exact head `head-2`" in start["prompt"]
+        assert "The workspace contains an empty Git repository" in start["prompt"]
+        assert all("workspace" not in body for body in service.starts)

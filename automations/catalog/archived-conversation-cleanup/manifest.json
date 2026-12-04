@@ -70,6 +70,7 @@
       "version": "1.0.0",
       "entrypoint": "python3 main.py",
       "timeout": 900,
+      "job_compatible": false,
       "files": {
         "main.py": "automations/catalog/archived-conversation-cleanup/main.py"
       },

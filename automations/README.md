@@ -185,6 +185,14 @@ and uses `AUTOMATION_API_URL` and `AUTOMATION_KV_TOKEN` for state and conversati
 dispatch. It does not depend on `AGENT_SERVER_URL` or `SESSION_API_KEY` in job
 mode. An operator selects the stored automation for the pilot.
 
+A bundle that needs cross-conversation authority sets `"job_compatible": false`
+in its `setup.bundle` block and stays on the conversation path.
+`archived-conversation-cleanup` is the documented case: it lists and deletes
+conversations across the whole target, so a job would need the deployment
+session key. The host must not upload such a bundle as job-compatible, and a
+governed target must not enroll its automation. An absent declaration is not a
+proof of compatibility, so the bundle is not eligible for a job.
+
 ```jsonc
 "bundle": {
   "version": "1.0.0",                 // provenance; bump when the files or config shape change

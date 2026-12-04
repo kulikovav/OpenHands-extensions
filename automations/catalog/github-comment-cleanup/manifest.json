@@ -79,14 +79,15 @@
       }
     },
     "bundle": {
-      "version": "1.0.0",
+      "version": "1.1.0",
       "entrypoint": "python3 main.py",
       "timeout": 900,
       "files": {
         "main.py": "plugins/github-comment-cleanup/scripts/main.py",
         "selection.py": "plugins/github-comment-cleanup/scripts/selection.py",
         "github_client.py": "plugins/github-comment-cleanup/scripts/github_client.py",
-        "comment_syntax.py": "plugins/github-comment-cleanup/skills/comment-cleanup/scripts/comment_syntax.py"
+        "comment_syntax.py": "plugins/github-comment-cleanup/skills/comment-cleanup/scripts/comment_syntax.py",
+        "run_conversations.py": "skills/openhands-automation/scripts/run_conversations.py"
       },
       "config": {
         "repos": "{{form.repositories}}",

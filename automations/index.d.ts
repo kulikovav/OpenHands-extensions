@@ -196,6 +196,8 @@ export type AutomationBundleConfigValue =
 export interface AutomationBundle {
   /** The command run inside the extracted tarball. */
   entrypoint: string;
+  /** Whether a governed one-shot job may run this bundle. Absent means no. */
+  job_compatible?: boolean;
   /** Script run once before the entrypoint. Absent when nothing to install. */
   setupScript?: string;
   /** Seconds a run may take, when the service default is not enough. */
