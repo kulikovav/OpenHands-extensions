@@ -287,6 +287,7 @@ def test_each_conversation_gets_its_own_working_directory(monkeypatch):
     monkeypatch.setattr(agent_conversation, "_register_tools", lambda: None)
     workspace = MagicMock()
     workspace.__enter__.return_value = workspace
+    workspace.working_dir = "/runs/run-1"
     workspace.get_secrets.return_value = {}
     monkeypatch.setattr(
         agent_conversation, "RemoteWorkspace", lambda **kwargs: workspace
@@ -336,7 +337,9 @@ def test_review_work_uses_configured_local_workspace(monkeypatch, tmp_path):
     remote_workspace.assert_called_once_with(
         host="http://agent", api_key="session", working_dir=str(tmp_path)
     )
-    assert request.workspace.working_dir == str(tmp_path)
+    assert request.workspace.working_dir == str(
+        tmp_path / "conversations" / "22222222-2222-4222-8222-222222222222"
+    )
     conversation.close.assert_called_once_with()
 
 

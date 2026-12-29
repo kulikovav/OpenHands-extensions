@@ -146,6 +146,24 @@ whose automation is later switched to a cron scan -- the scheduled run rewrites
 that managed comment in place, so the comment always names the retry that is
 actually deployed, and an unchanged body is left untouched.
 
+## Untrusted heads
+
+A head is trusted when it is a branch of the reviewed repository and its author
+has `write`, `maintain`, or `admin` permission there. Any other head - a fork,
+or an author without write access - is untrusted:
+
+- It is reviewed like any other head - by the scheduled scan once its
+  required checks pass, or on request - but the review reads the code without
+  running it: no tests, builds, installs, or scripts from the head. The
+  current-head GitHub Actions results are the test evidence.
+- Repository guidance (`AGENTS.md`, review guides) is read from the base
+  branch; guidance files the head adds or changes are material under review.
+
+Every review conversation also starts in an empty working directory of its own
+and checks the pull request out into its `repo/` subdirectory. The agent runtime
+loads plugins, hooks, MCP servers, and skills from the root of the working
+directory, so files from a pull request never sit there.
+
 ## Bounded intake per scheduled scan
 
 A scheduled scan drains outstanding reviewer requests fairly, but starting an
@@ -225,10 +243,12 @@ up the verdict or the maintainer handoff. The completion handler reads the
 verdict above the footer.
 
 The script prepares each review's workspace before the agent starts: the pull
-request's head commit is downloaded as a tarball and extracted to a directory of
-its own, which becomes the conversation's working directory. The agent is told
-not to clone, fetch, check out, or delete anything, and the script removes the
-checkout once the conversation has stopped. Nothing accumulates between runs.
+request's head commit is downloaded as a tarball and extracted into the `repo/`
+subdirectory of a directory of its own, which becomes the conversation's working
+directory. The repository review guide is read from the pull request's base
+commit, not from the head. The agent is told not to clone, fetch, check out, or
+delete anything, and the script removes the checkout once the conversation has
+stopped. Nothing accumulates between runs.
 
 ---
 
@@ -476,13 +496,13 @@ For each repository:
    - Finds the latest matching GitHub `labeled` issue event.
    - Skips the event if it has already been tracked.
    - Downloads the PR's head commit as a tarball and extracts it to
-     `{WORKSPACE_BASE}/repositories/{owner}__{repo}/pr-{number}-{sha12}`. The
+     `{WORKSPACE_BASE}/repositories/{owner}__{repo}/pr-{number}-{sha12}/repo`. The
      archive is checked as it is unpacked: a single root, no absolute or `..`
      paths, and symlinks skipped rather than materialised.
    - Records `default` and the concrete model from the server settings already
      used to start the conversation, for the review footer.
-   - Starts an OpenHands conversation **whose working directory is that
-     checkout**, under an id chosen before it starts, with a review prompt
+   - Starts an OpenHands conversation **whose working directory is the parent
+     of that `repo/` directory**, under an id chosen before it starts, with a review prompt
      carrying PR metadata, the exact head SHA, label event details, the
      requirement to re-fetch the current mutable GitHub state before deciding
      a verdict, and that conversation's review marker.
@@ -528,19 +548,19 @@ The completion callback fires once for the whole run.
 
 ## Troubleshooting
 
-| Symptom                                           | Likely cause                                                                        | Fix                                                                                                                               |
-| ------------------------------------------------- | ----------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| Bot never queues reviews                          | Trigger label not present or no matching `labeled` event                            | Apply the configured label to the PR                                                                                              |
-| "Bad credentials" in run logs                     | Token expired                                                                       | Rotate and update `GITHUB_PERSONAL_ACCESS_TOKEN`                                                                                  |
-| 404 on repo access                                | Repo name wrong or no access                                                        | Re-check the entry in `REPOS` and the token's permissions                                                                         |
-| One repository is skipped, others work            | That repository failed its access check                                             | Read the `=== owner/repo ===` block in the run log                                                                                |
-| Same PR not reviewed after new commits            | Label event was already processed                                                   | Remove and re-apply the trigger label                                                                                             |
-| Review paused with a failing-check comment        | A current-head required check reported `failure`, `cancelled`, or `timed_out`       | Fix the named checks and push; the review starts on the new head, or request `all-hands-bot` to review immediately                |
-| Review reported waiting on checks                 | A current-head required check is `queued` or `in_progress`, or has not reported yet | No action; a later scan or a new review request retries                                                                           |
-| Optional workflow failed but no review was paused | The failed workflow is not required, so the required-only scheduled gate ignored it | No action; only GitHub-required checks gate scheduled discovery                                                                   |
-| Only a few reviews start on a large backlog       | The per-scan `max_new_per_run` bound (default 2) reached                            | No action; later scans drain the remaining oldest eligible PRs, or raise `max_new_per_run` if the deployment can hold more agents |
-| Review result never posts                         | Conversation still running or stuck                                                 | Open the conversation link from the acknowledgement comment                                                                       |
-| Stale review suppressed                           | PR head SHA changed while the agent was reviewing                                   | Re-apply the trigger label after the latest commit                                                                                |
-| Review arrives as a plain comment, not a review   | Publishing failed, so the script posted the text as a fallback                      | Check that the token has Pull requests: Read and Write                                                                            |
-| Agent reports it cannot clone the repo            | Prompt asked it not to; the workspace is already the checkout                       | No action - the code is at the head SHA in its working directory                                                                  |
-| Checkouts remain under `repositories/`            | Their conversations had not stopped yet                                             | They are removed by a later poll once the conversation is terminal                                                                |
+| Symptom | Likely cause | Fix |
+|---|---|---|
+| Bot never queues reviews | Trigger label not present or no matching `labeled` event | Apply the configured label to the PR |
+| "Bad credentials" in run logs | Token expired | Rotate and update `GITHUB_PERSONAL_ACCESS_TOKEN` |
+| 404 on repo access | Repo name wrong or no access | Re-check the entry in `REPOS` and the token's permissions |
+| One repository is skipped, others work | That repository failed its access check | Read the `=== owner/repo ===` block in the run log |
+| Same PR not reviewed after new commits | Label event was already processed | Remove and re-apply the trigger label |
+| Review paused with a failing-check comment | A current-head required check reported `failure`, `cancelled`, or `timed_out` | Fix the named checks and push; the review starts on the new head, or request `all-hands-bot` to review immediately |
+| Review reported waiting on checks | A current-head required check is `queued` or `in_progress`, or has not reported yet | No action; a later scan or a new review request retries |
+| Optional workflow failed but no review was paused | The failed workflow is not required, so the required-only scheduled gate ignored it | No action; only GitHub-required checks gate scheduled discovery |
+| Only a few reviews start on a large backlog | The per-scan `max_new_per_run` bound (default 2) reached | No action; later scans drain the remaining oldest eligible PRs, or raise `max_new_per_run` if the deployment can hold more agents |
+| Review result never posts | Conversation still running or stuck | Open the conversation link from the acknowledgement comment |
+| Stale review suppressed | PR head SHA changed while the agent was reviewing | Re-apply the trigger label after the latest commit |
+| Review arrives as a plain comment, not a review | Publishing failed, so the script posted the text as a fallback | Check that the token has Pull requests: Read and Write |
+| Agent reports it cannot clone the repo | Prompt asked it not to; the checkout is already prepared | No action - the code is at the head SHA in `repo/` under its working directory |
+| Checkouts remain under `repositories/` | Their conversations had not stopped yet | They are removed by a later poll once the conversation is terminal |

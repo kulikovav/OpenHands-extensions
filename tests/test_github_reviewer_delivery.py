@@ -40,6 +40,9 @@ def _reviewer(tmp_path, monkeypatch):
     run.token_name = "FACTORY_GITHUB_REVIEWER_TOKEN"
     run.github_login = "all-hands-bot"
     run.dispatcher = Mock()
+    # Default to a same-repository head by an author with write access. The
+    # trust tests replace this with the real check.
+    run._trusted_head = lambda pr: True
     # Default to a head with no reported check runs or workflow runs, which the
     # gate reads as green. Gate-specific tests override these.
     run.check_runs = lambda sha: []
@@ -2363,6 +2366,7 @@ def _scan_reviewers(tmp_path, monkeypatch, repositories, *, max_new=None):
         run.token_name = "FACTORY_GITHUB_REVIEWER_TOKEN"
         run.github_login = "all-hands-bot"
         run.dispatcher = _DedupeDispatcher()
+        run._trusted_head = lambda pr: True
         run.check_runs = lambda sha: []
         run.workflow_runs = lambda sha: []
         reviewers.append(run)
@@ -3386,5 +3390,5 @@ def test_governed_run_starts_the_review_on_the_target(tmp_path, monkeypatch):
         assert start["title"] == "99:pr:7"
         assert "fetch PR #7" in start["prompt"]
         assert "check out exact head `head-2`" in start["prompt"]
-        assert "The workspace contains an empty Git repository" in start["prompt"]
+        assert "Do all Git work in a `repo/` subdirectory" in start["prompt"]
         assert all("workspace" not in body for body in service.starts)

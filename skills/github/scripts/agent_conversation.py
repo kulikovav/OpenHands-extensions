@@ -2,6 +2,7 @@
 
 import json
 import os
+import posixpath
 import sys
 import time
 from collections.abc import Callable
@@ -264,21 +265,6 @@ def _user_message(text: str) -> dict:
     return {"role": "user", "content": [{"type": "text", "text": text}]}
 
 
-def _conversation_working_dir(conversation_id: UUID) -> str:
-    """Return the conversation's own working directory on the Agent Server.
-
-    The Agent Server runs every conversation it hosts on one filesystem and
-    initializes each conversation's working directory as a Git repository the
-    delegated agent fetches into. A shared directory would put two concurrent
-    conversations for one repository into the same checkout. The run's
-    WORKSPACE_BASE isolates one automation run from the next; this adds the
-    per-conversation level, keyed on the stable conversation id so one
-    subject's turns stay in one directory.
-    """
-    base = os.environ.get("WORKSPACE_BASE", "/workspace")
-    return os.path.join(base, "conversations", str(conversation_id))
-
-
 def _render(prompt, conversation_id) -> str:
     """The text of `prompt` for the conversation it is delivered to.
 
@@ -293,7 +279,15 @@ def _render(prompt, conversation_id) -> str:
 class AgentConversationDispatcher:
     """Deliver one revision at a time to a stable conversation for each subject."""
 
-    def __init__(self) -> None:
+    def __init__(self, isolated_workspaces: bool = True) -> None:
+        # An isolated conversation gets an empty working directory of its own
+        # instead of the run's workspace, so it never starts in a directory
+        # holding another conversation's checkout: the agent runtime loads
+        # plugins, hooks and skills from the working directory. This fork
+        # defaults to isolated workspaces for every automation worker.
+        self.isolated_workspaces = isolated_workspaces
+        # The automation service hands a run the Agent Server URL only on a
+        # local Agent Canvas; elsewhere conversations go through the OpenHands API.
         self.agent_url = os.environ.get("AGENT_SERVER_URL")
         # The automation service sets the variable only when the automation
         # names an agent profile; a run without one launches the default.
@@ -340,6 +334,12 @@ class AgentConversationDispatcher:
             return None
         assert self._workspace is not None
         return self._workspace.__exit__(*args)
+
+    def _conversation_workspace(self, conversation_id: UUID) -> "LocalWorkspace":
+        working_dir = self._workspace.working_dir
+        if self.isolated_workspaces:
+            working_dir = posixpath.join(working_dir, "conversations", str(conversation_id))
+        return LocalWorkspace(working_dir=working_dir)
 
     def deliver(
         self,
@@ -629,9 +629,7 @@ class AgentConversationDispatcher:
             conversation = RemoteConversation.create(
                 self._workspace,
                 StartConversationRequest(
-                    workspace=LocalWorkspace(
-                        working_dir=_conversation_working_dir(conversation_id)
-                    ),
+                    workspace=self._conversation_workspace(conversation_id),
                     conversation_id=conversation_id,
                     agent_profile_id=self.profile_id,
                     secrets=self._secrets,
@@ -736,7 +734,7 @@ class AgentConversationDispatcher:
         conversation = RemoteConversation.create(
             self._workspace,
             StartConversationRequest(
-                workspace=LocalWorkspace(working_dir=self._workspace.working_dir),
+                workspace=self._conversation_workspace(UUID(conversation_id)),
                 conversation_id=UUID(conversation_id),
                 agent_profile_id=self.profile_id,
                 secrets=self._secrets,
